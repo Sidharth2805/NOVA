@@ -43,6 +43,11 @@ ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/artifacts", StaticFiles(directory=str(ARTIFACTS_DIR)), name="artifacts")
 app.include_router(router)
 
+
+@app.get("/health", include_in_schema=False)
+def health():
+    return {"status": "ok"}
+
 # Serve built React frontend in production (e.g., Render single-service deployment)
 if _FRONTEND_DIST.is_dir():
     assets_dir = _FRONTEND_DIST / "assets"

@@ -19,16 +19,19 @@ from typing import Any
 import cv2
 import numpy as np
 import tifffile
-from cellpose import models, version as cellpose_version
 from skimage import measure, morphology, segmentation
 
 _MODEL_LOCK = threading.Lock()
 _CELLPOSE_MODEL: Any = None
+_CELLPOSE_VERSION: str = "unknown"
 
 
 def _get_cellpose_model() -> Any:
-    global _CELLPOSE_MODEL
+    global _CELLPOSE_MODEL, _CELLPOSE_VERSION
     if _CELLPOSE_MODEL is None:
+        from cellpose import models, version as cellpose_version
+
+        _CELLPOSE_VERSION = str(cellpose_version)
         _CELLPOSE_MODEL = models.CellposeModel(gpu=False)
     return _CELLPOSE_MODEL
 
@@ -263,7 +266,7 @@ def analyze_microscopy_image(
                 masks = cv2.resize(
                     masks.astype(np.int32), (width, height), interpolation=cv2.INTER_NEAREST
                 )
-            model_used = f"cellpose:{cellpose_version}"
+            model_used = f"cellpose:{_CELLPOSE_VERSION}"
             gc.collect()
         elif mode == "organoid_brightfield":
             masks = _segment_brightfield_organoid(img)
