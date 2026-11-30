@@ -15,7 +15,7 @@ from pydantic import BaseModel
 from sqlmodel import Session, select
 
 from app.database.session import get_session
-from app.models.entities import AnalysisRun, Experiment, OrganoidSample
+from app.models.entities import AnalysisRun, ArtifactBlob, Experiment, OrganoidSample
 from app.services.ai_assistant import ask_research_assistant
 from app.services.comparison import build_timecourse, compare_groups
 from app.services.driftguard import run_driftguard
@@ -58,6 +58,50 @@ class ReviewUpdate(BaseModel):
 def _to_artifact_url(abs_path: str) -> str:
     p = Path(abs_path)
     return f"/artifacts/{p.name}"
+
+
+def _persist_artifacts_to_db(artifacts_dict: dict[str, str], session: Session) -> None:
+    """Persist generated PNG artifacts in PostgreSQL/SQLite so they survive ephemeral disk wipes."""
+    for local_path in artifacts_dict.values():
+        p = Path(local_path)
+        if not p.is_file():
+            continue
+        raw = p.read_bytes()
+        existing = session.get(ArtifactBlob, p.name)
+        if existing:
+            existing.data = raw
+        else:
+            session.add(ArtifactBlob(filename=p.name, content_type="image/png", data=raw))
+
+
+def _restore_run_artifacts_from_db(runs: list[AnalysisRun], session: Session) -> None:
+    """Restore any missing artifact PNGs from PostgreSQL/SQLite onto disk (e.g. before PDF export)."""
+    ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)
+    for run in runs:
+        for url in (run.artifacts_json or {}).values():
+            fname = Path(str(url)).name
+            if not fname:
+                continue
+            disk_path = ARTIFACTS_DIR / fname
+            if not disk_path.is_file():
+                blob = session.get(ArtifactBlob, fname)
+                if blob and blob.data:
+                    disk_path.write_bytes(blob.data)
+
+
+def _delete_run_artifacts(runs: list[AnalysisRun], session: Session) -> None:
+    """Clean up artifact blobs and disk files for deleted runs."""
+    for run in runs:
+        for url in (run.artifacts_json or {}).values():
+            fname = Path(str(url)).name
+            if not fname:
+                continue
+            blob = session.get(ArtifactBlob, fname)
+            if blob:
+                session.delete(blob)
+            disk_path = ARTIFACTS_DIR / fname
+            if disk_path.is_file():
+                disk_path.unlink(missing_ok=True)
 
 
 @router.get("/health")
@@ -111,6 +155,7 @@ def delete_experiment(experiment_id: int, session: Session = Depends(get_session
     sample_ids = [s.id for s in samples if s.id is not None]
     if sample_ids:
         runs = list(session.exec(select(AnalysisRun).where(AnalysisRun.sample_id.in_(sample_ids))).all())
+        _delete_run_artifacts(runs, session)
         for r in runs:
             session.delete(r)
         session.flush()
@@ -127,6 +172,7 @@ def delete_run(run_id: int, session: Session = Depends(get_session)) -> dict[str
     run = session.get(AnalysisRun, run_id)
     if not run:
         raise HTTPException(status_code=404, detail="Analysis run not found")
+    _delete_run_artifacts([run], session)
     session.delete(run)
     session.commit()
     return {"status": "success", "deleted": True, "run_id": run_id}
@@ -171,6 +217,7 @@ def run_microscopy_analysis(
         diameter=diameter,
     )
     artifacts_urls = {k: _to_artifact_url(v) for k, v in result["artifacts"].items()}
+    _persist_artifacts_to_db(result["artifacts"], session)
     run = AnalysisRun(
         sample_id=sample_id,
         modality="microscopy",
@@ -222,6 +269,7 @@ def run_mea_analysis(
         refractory_ms=refractory_ms,
     )
     artifacts_urls = {k: _to_artifact_url(v) for k, v in result["artifacts"].items()}
+    _persist_artifacts_to_db(result["artifacts"], session)
     run = AnalysisRun(
         sample_id=sample_id,
         modality="mea",
@@ -431,6 +479,7 @@ def download_report(
         ai_text = ai_res["answer"]
 
     pdf_path = REPO_ROOT / "reports" / f"experiment_{experiment_id}_{exp.study_code}.pdf"
+    _restore_run_artifacts_from_db(runs, session)
     generate_experiment_pdf(
         experiment=exp,
         samples=samples,
@@ -498,6 +547,7 @@ def seed_demo_experiment(
 
         img_src = REPO_ROOT / "datasets" / rec["image_path"]
         img_res = analyze_microscopy_image(img_src, ARTIFACTS_DIR, mode=img_mode)
+        _persist_artifacts_to_db(img_res["artifacts"], session)
         session.add(
             AnalysisRun(
                 sample_id=sample.id,
@@ -519,6 +569,7 @@ def seed_demo_experiment(
 
         mea_src = REPO_ROOT / "datasets" / rec["mea_path"]
         mea_res = analyze_mea_recording(mea_src, ARTIFACTS_DIR)
+        _persist_artifacts_to_db(mea_res["artifacts"], session)
         session.add(
             AnalysisRun(
                 sample_id=sample.id,

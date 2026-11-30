@@ -5,13 +5,15 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
+from sqlmodel import Session
 
 from app.api.routes import ARTIFACTS_DIR, router
-from app.database.session import init_db
+from app.database.session import get_session, init_db
+from app.models.entities import ArtifactBlob
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _FRONTEND_DIST = _PROJECT_ROOT / "frontend" / "dist"
@@ -40,8 +42,23 @@ app.add_middleware(
 )
 
 ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)
-app.mount("/artifacts", StaticFiles(directory=str(ARTIFACTS_DIR)), name="artifacts")
 app.include_router(router)
+
+
+@app.get("/artifacts/{filename:path}", include_in_schema=False)
+def serve_artifact(filename: str, session: Session = Depends(get_session)):
+    safe_name = Path(filename).name
+    if not safe_name or safe_name != filename:
+        raise HTTPException(status_code=404, detail="Artifact not found")
+    disk_path = ARTIFACTS_DIR / safe_name
+    if disk_path.is_file():
+        return FileResponse(disk_path, media_type="image/png")
+    blob = session.get(ArtifactBlob, safe_name)
+    if blob and blob.data:
+        ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)
+        disk_path.write_bytes(blob.data)
+        return Response(content=blob.data, media_type=blob.content_type)
+    raise HTTPException(status_code=404, detail="Artifact not found")
 
 
 @app.get("/health", include_in_schema=False)

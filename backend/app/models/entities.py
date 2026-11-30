@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from sqlalchemy import JSON, Column
+from sqlalchemy import JSON, Column, LargeBinary
 from sqlmodel import Field, SQLModel
 
 
@@ -59,4 +59,15 @@ class AnalysisRun(SQLModel, table=True):
     metadata_json: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
     review_status: str = Field(default="approved")  # "approved" | "flagged" | "pending"
     processing_time_s: float = Field(default=0.0)
+    created_at: datetime = Field(default_factory=_utcnow)
+
+
+class ArtifactBlob(SQLModel, table=True):
+    """Persistent storage of generated PNG artifacts in PostgreSQL/SQLite."""
+
+    __tablename__ = "artifact_blobs"
+
+    filename: str = Field(primary_key=True)
+    content_type: str = Field(default="image/png")
+    data: bytes = Field(sa_column=Column(LargeBinary, nullable=False))
     created_at: datetime = Field(default_factory=_utcnow)
