@@ -400,8 +400,8 @@ def get_model_validation_benchmark() -> dict[str, Any]:
     manifest = json.loads((ds_root / "manifest.json").read_text(encoding="utf-8"))
     results = []
     for rec in manifest["real_organoid_microscopy"][:6]:
-        img = tifffile.imread(ds_root / rec["image_path"])
-        gt = np.load(ds_root / rec["mask_path"])
+        img = tifffile.imread(ds_root / str(rec["image_path"]).replace("\\", "/"))
+        gt = np.load(ds_root / str(rec["mask_path"]).replace("\\", "/"))
         pred = _segment_brightfield_organoid(img)
         acc = compute_mask_accuracy(pred, gt)
         results.append(
@@ -545,7 +545,7 @@ def seed_demo_experiment(
         session.refresh(sample)
         created_samples += 1
 
-        img_src = REPO_ROOT / "datasets" / rec["image_path"]
+        img_src = REPO_ROOT / "datasets" / str(rec["image_path"]).replace("\\", "/")
         img_res = analyze_microscopy_image(img_src, ARTIFACTS_DIR, mode=img_mode)
         _persist_artifacts_to_db(img_res["artifacts"], session)
         session.add(
@@ -567,7 +567,7 @@ def seed_demo_experiment(
         )
         created_runs += 1
 
-        mea_src = REPO_ROOT / "datasets" / rec["mea_path"]
+        mea_src = REPO_ROOT / "datasets" / str(rec["mea_path"]).replace("\\", "/")
         mea_res = analyze_mea_recording(mea_src, ARTIFACTS_DIR)
         _persist_artifacts_to_db(mea_res["artifacts"], session)
         session.add(

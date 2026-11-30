@@ -1702,6 +1702,27 @@ export default function App() {
                         </div>
                       )}
 
+                      {validationQuery.isError && (
+                        <div className="flex items-center justify-between gap-3 rounded-md border border-red-800/60 bg-red-950/40 p-3 text-xs text-red-200">
+                          <div className="flex items-center gap-2">
+                            <AlertTriangle className="h-4 w-4 text-red-400 shrink-0" />
+                            <span>
+                              Could not load benchmark:{" "}
+                              {validationQuery.error instanceof Error
+                                ? validationQuery.error.message
+                                : "Server error"}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => validationQuery.refetch()}
+                            className="rounded-md bg-red-700 hover:bg-red-600 px-3 py-1 text-xs font-medium text-white cursor-pointer shrink-0"
+                          >
+                            Retry
+                          </button>
+                        </div>
+                      )}
+
                       {validationQuery.data && (
                         <>
                           <div className="overflow-x-auto">
