@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+*.db
+*.sqlite
+reports/*.pdf
+artifacts/
+backend/artifacts/
+uploads/
+backend/uploads/
+node_modules/
+dist/
+.pytest_cache/
+*.log

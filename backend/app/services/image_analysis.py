@@ -1,0 +1,342 @@
+"""Microscopy image analysis service using Cellpose, OpenCV, and scikit-image.
+
+Memory-safe for CPU-only 8 GB environments:
+- Single-model lazy cache + sequential lock
+- Explicit garbage collection after inference
+- Preserves original files untouched and records SHA-256 checksums
+"""
+
+from __future__ import annotations
+
+import gc
+import hashlib
+import math
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+import tifffile
+from cellpose import models, version as cellpose_version
+from skimage import measure, morphology, segmentation
+
+_MODEL_LOCK = threading.Lock()
+_CELLPOSE_MODEL: Any = None
+
+
+def _get_cellpose_model() -> Any:
+    global _CELLPOSE_MODEL
+    if _CELLPOSE_MODEL is None:
+        _CELLPOSE_MODEL = models.CellposeModel(gpu=False)
+    return _CELLPOSE_MODEL
+
+
+def compute_sha256(file_path: Path) -> str:
+    h = hashlib.sha256()
+    with file_path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _extract_pixel_size_um(file_path: Path) -> float | None:
+    """Read physical pixel size (um/px) only when genuine microscopy calibration tags exist."""
+    if file_path.suffix.lower() not in {".tif", ".tiff"}:
+        return None
+    try:
+        with tifffile.TiffFile(file_path) as tf:
+            page = tf.pages[0]
+            tags = page.tags
+            if "XResolution" in tags:
+                num, den = tags["XResolution"].value
+                if num > 0 and den > 0:
+                    px_per_unit = num / den
+                    unit = tags.get("ResolutionUnit")
+                    desc = str(tags.get("ImageDescription").value) if "ImageDescription" in tags else ""
+                    if "unit=um" in desc or "unit=\\u00b5m" in desc or "unit=micron" in desc.lower():
+                        return round(1.0 / px_per_unit, 6)
+                    # Only accept cm (3) if it reflects realistic microscopy (>= 100 px/cm)
+                    if unit and unit.value == 3 and px_per_unit >= 100.0:
+                        return round(10000.0 / px_per_unit, 6)
+    except Exception:
+        return None
+    return None
+
+
+def _load_image_array(file_path: Path) -> tuple[np.ndarray, int]:
+    """Load microscopy image as (C, H, W) or (H, W) array and return channel count."""
+    suffix = file_path.suffix.lower()
+    if suffix in {".tif", ".tiff"}:
+        arr = tifffile.imread(file_path)
+        if arr.ndim == 2:
+            return arr, 1
+        if arr.ndim == 3:
+            # Heuristic: (C, H, W) if first dim <= 4, else (H, W, C)
+            if arr.shape[0] <= 4 and arr.shape[1] > 16 and arr.shape[2] > 16:
+                return arr, int(arr.shape[0])
+            if arr.shape[2] <= 4:
+                return np.moveaxis(arr, -1, 0), int(arr.shape[2])
+        return arr, 1
+    bgr = cv2.imread(str(file_path), cv2.IMREAD_UNCHANGED)
+    if bgr is None:
+        raise ValueError(f"Could not decode image file: {file_path}")
+    if bgr.ndim == 2:
+        return bgr, 1
+    rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+    return np.moveaxis(rgb, -1, 0), int(rgb.shape[2])
+
+
+def _normalize_to_uint8(img2d: np.ndarray) -> np.ndarray:
+    arr = img2d.astype(np.float32)
+    p1, p99 = np.percentile(arr, (1, 99.5))
+    if p99 <= p1:
+        return np.zeros(arr.shape, dtype=np.uint8)
+    scaled = np.clip((arr - p1) / (p99 - p1) * 255.0, 0, 255)
+    return scaled.astype(np.uint8)
+
+
+def _segment_brightfield_organoid(img: np.ndarray) -> np.ndarray:
+    """Segment whole-organoid boundary from brightfield microscopy.
+
+    Simple, interpretable 4-step pipeline (no learned weights to overfit):
+    1. Convert RGB/multichannel to grayscale luminance
+    2. Gaussian blur (7x7) to suppress well-rim noise
+    3. Global Otsu thresholding + morphological hole fill
+    4. Keep only the largest connected organoid component to reject debris
+    """
+    if img.ndim == 3:
+        if img.shape[0] <= 4 and img.shape[1] > 16:
+            gray = np.mean(img[:3].astype(np.float32), axis=0)
+        else:
+            gray = np.mean(img[:, :, :3].astype(np.float32), axis=-1)
+    else:
+        gray = img
+    g8 = _normalize_to_uint8(gray)
+    blur = cv2.GaussianBlur(g8, (7, 7), 0)
+    _, binary = cv2.threshold(blur, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    mask_bool = binary > 0
+    mask_bool = morphology.remove_small_objects(mask_bool, max_size=500)
+    mask_bool = morphology.remove_small_holes(mask_bool, max_size=1000)
+    # Remove dark well-rim / corner vignettes touching image borders if interior organoid exists
+    interior = segmentation.clear_border(mask_bool)
+    if np.any(interior):
+        mask_bool = interior
+    labels = measure.label(mask_bool)
+    if labels.max() > 1:
+        vals, counts = np.unique(labels[labels > 0], return_counts=True)
+        largest_id = int(vals[np.argmax(counts)])
+        labels = (labels == largest_id).astype(np.int32)
+    return labels.astype(np.int32)
+
+
+def compute_mask_accuracy(pred_mask: np.ndarray, gt_mask: np.ndarray) -> dict[str, float]:
+    """Compute Dice, IoU, and relative area error (%) against a binary ground-truth mask."""
+    pred = pred_mask > 0
+    gt = gt_mask > 0
+    inter = float(np.sum(pred & gt))
+    pred_sum = float(np.sum(pred))
+    gt_sum = float(np.sum(gt))
+    union = float(np.sum(pred | gt))
+    dice = (2.0 * inter / (pred_sum + gt_sum)) if (pred_sum + gt_sum) > 0 else 0.0
+    iou = (inter / union) if union > 0 else 0.0
+    precision = (inter / pred_sum) if pred_sum > 0 else 0.0
+    recall = (inter / gt_sum) if gt_sum > 0 else 0.0
+    area_err_pct = (abs(pred_sum - gt_sum) / gt_sum * 100.0) if gt_sum > 0 else 0.0
+    return {
+        "dice_score": round(dice, 4),
+        "iou_score": round(iou, 4),
+        "precision": round(precision, 4),
+        "recall": round(recall, 4),
+        "area_error_pct": round(area_err_pct, 2),
+    }
+
+
+def _save_visualizations(
+    img: np.ndarray,
+    masks: np.ndarray,
+    out_dir: Path,
+    stem: str,
+) -> dict[str, str]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    if img.ndim == 3 and img.shape[0] >= 2:
+        # Composite RGB: Green=ch0 (membrane/cyto), Blue=ch1 (nuclei)
+        h, w = img.shape[1], img.shape[2]
+        rgb = np.zeros((h, w, 3), dtype=np.uint8)
+        rgb[:, :, 1] = _normalize_to_uint8(img[0])
+        rgb[:, :, 0] = _normalize_to_uint8(img[1])  # BGR for cv2 -> Blue
+        if img.shape[0] >= 3:
+            rgb[:, :, 2] = _normalize_to_uint8(img[2])
+        preview_bgr = rgb
+    else:
+        g = _normalize_to_uint8(img[0] if img.ndim == 3 else img)
+        preview_bgr = cv2.cvtColor(g, cv2.COLOR_GRAY2BGR)
+
+    orig_path = out_dir / f"{stem}_original.png"
+    cv2.imwrite(str(orig_path), preview_bgr)
+
+    # Colorized mask
+    mask_vis = np.zeros_like(preview_bgr)
+    rng = np.random.default_rng(0)
+    max_id = int(masks.max())
+    if max_id > 0:
+        palette = rng.integers(50, 255, size=(max_id + 1, 3), dtype=np.uint8)
+        palette[0] = [0, 0, 0]
+        mask_vis = palette[masks]
+    mask_path = out_dir / f"{stem}_mask.png"
+    cv2.imwrite(str(mask_path), mask_vis)
+
+    # Overlay contours on original
+    overlay = preview_bgr.copy()
+    boundaries = segmentation.find_boundaries(masks, mode="inner")
+    overlay[boundaries] = [0, 255, 255]  # Yellow boundaries in BGR
+    overlay_path = out_dir / f"{stem}_overlay.png"
+    cv2.imwrite(str(overlay_path), overlay)
+
+    return {
+        "original_png": str(orig_path),
+        "mask_png": str(mask_path),
+        "overlay_png": str(overlay_path),
+    }
+
+
+def analyze_microscopy_image(
+    file_path: str | Path,
+    artifacts_dir: str | Path,
+    mode: str = "cellpose",
+    pixel_size_um_override: float | None = None,
+    diameter: float | None = None,
+    ground_truth_mask_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Run deterministic microscopy segmentation and morphology quantification."""
+    t0 = time.perf_counter()
+    path = Path(file_path)
+    out_dir = Path(artifacts_dir)
+
+    checksum = compute_sha256(path)
+    img, n_channels = _load_image_array(path)
+    height, width = (img.shape[1], img.shape[2]) if img.ndim == 3 else (img.shape[0], img.shape[1])
+
+    detected_px_um = _extract_pixel_size_um(path)
+    pixel_size_um = pixel_size_um_override if pixel_size_um_override is not None else detected_px_um
+
+    warnings: list[str] = []
+    if pixel_size_um is None:
+        warnings.append("Missing physical pixel calibration (um/px); area reported in pixels only.")
+
+    with _MODEL_LOCK:
+        if mode == "cellpose":
+            model = _get_cellpose_model()
+            eval_img = img
+            # Downscale oversized images (>1024px) to stay safe on 8 GB RAM CPU
+            scale_factor = 1.0
+            max_dim = max(height, width)
+            if max_dim > 1024:
+                scale_factor = 1024.0 / max_dim
+                warnings.append(
+                    f"Image ({width}x{height}) downscaled by {scale_factor:.3f} for CPU memory safety."
+                )
+                if img.ndim == 3:
+                    eval_img = np.stack(
+                        [
+                            cv2.resize(
+                                img[c],
+                                (int(width * scale_factor), int(height * scale_factor)),
+                                interpolation=cv2.INTER_AREA,
+                            )
+                            for c in range(img.shape[0])
+                        ],
+                        axis=0,
+                    )
+                else:
+                    eval_img = cv2.resize(
+                        img,
+                        (int(width * scale_factor), int(height * scale_factor)),
+                        interpolation=cv2.INTER_AREA,
+                    )
+
+            ch_axis = 0 if eval_img.ndim == 3 else None
+            masks, _, _ = model.eval(eval_img, channel_axis=ch_axis, diameter=diameter)
+            if scale_factor != 1.0:
+                masks = cv2.resize(
+                    masks.astype(np.int32), (width, height), interpolation=cv2.INTER_NEAREST
+                )
+            model_used = f"cellpose:{cellpose_version}"
+            gc.collect()
+        elif mode == "organoid_brightfield":
+            masks = _segment_brightfield_organoid(img)
+            model_used = "opencv_otsu_morphology"
+        else:
+            raise ValueError(f"Unsupported segmentation mode: {mode}")
+
+    props = measure.regionprops(masks.astype(np.int32))
+    # Filter tiny noise fragments (< 15 px)
+    valid_props = [p for p in props if p.area >= 15]
+    areas_px = [float(p.area) for p in valid_props]
+    perimeters_px = [float(p.perimeter) for p in valid_props]
+    circularities = [
+        min(1.0, float(4.0 * math.pi * p.area / (p.perimeter**2))) if p.perimeter > 0 else 0.0
+        for p in valid_props
+    ]
+    solidities = [float(p.solidity) for p in valid_props]
+
+    # Image quality diagnostics for DriftGuard (blur & illumination)
+    gray_q = _normalize_to_uint8(img[0] if img.ndim == 3 else img)
+    blur_laplacian_var = round(float(cv2.Laplacian(gray_q, cv2.CV_64F).var()), 2)
+    mean_brightness = round(float(np.mean(gray_q)), 2)
+
+    object_count = len(valid_props)
+    if object_count == 0:
+        warnings.append("No segmented objects >= 15 px detected; review segmentation quality.")
+
+    total_area_px = float(sum(areas_px))
+    fov_ratio = total_area_px / float(width * height) if width * height > 0 else 0.0
+    if mode == "organoid_brightfield" and fov_ratio > 0.30:
+        warnings.append(
+            f"Segmented region covers {fov_ratio * 100:.1f}% of FOV (>30%); uneven well illumination may affect thresholding — review mask."
+        )
+
+    accuracy_metrics: dict[str, float] = {}
+    if ground_truth_mask_path is not None and Path(ground_truth_mask_path).exists():
+        gt_mask = np.load(ground_truth_mask_path)
+        accuracy_metrics = compute_mask_accuracy(masks, gt_mask)
+    mean_area_px = float(np.mean(areas_px)) if areas_px else 0.0
+    median_area_px = float(np.median(areas_px)) if areas_px else 0.0
+    std_area_px = float(np.std(areas_px)) if areas_px else 0.0
+    mean_circ = float(np.mean(circularities)) if circularities else 0.0
+    mean_solidity = float(np.mean(solidities)) if solidities else 0.0
+
+    px_area_um2 = (pixel_size_um**2) if pixel_size_um is not None else None
+    artifacts = _save_visualizations(img, masks, out_dir, f"{path.stem}_{checksum[:8]}")
+
+    return {
+        "file_name": path.name,
+        "sha256": checksum,
+        "width_px": width,
+        "height_px": height,
+        "n_channels": n_channels,
+        "pixel_size_um": pixel_size_um,
+        "mode": mode,
+        "model_version": model_used,
+        "parameters": {"diameter": diameter, "min_object_area_px": 15},
+        "metrics": {
+            "object_count": object_count,
+            "total_area_px": round(total_area_px, 2),
+            "mean_area_px": round(mean_area_px, 2),
+            "median_area_px": round(median_area_px, 2),
+            "std_area_px": round(std_area_px, 2),
+            "mean_perimeter_px": round(float(np.mean(perimeters_px)) if perimeters_px else 0.0, 2),
+            "mean_circularity": round(mean_circ, 4),
+            "mean_solidity": round(mean_solidity, 4),
+            "blur_laplacian_var": blur_laplacian_var,
+            "mean_brightness": mean_brightness,
+            "total_area_um2": round(total_area_px * px_area_um2, 2) if px_area_um2 else None,
+            "mean_area_um2": round(mean_area_px * px_area_um2, 2) if px_area_um2 else None,
+            **accuracy_metrics,
+        },
+        "artifacts": artifacts,
+        "warnings": warnings,
+        "processing_time_s": round(time.perf_counter() - t0, 3),
+    }
