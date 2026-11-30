@@ -21,7 +21,7 @@ import cv2
 import numpy as np
 import tifffile
 from scipy import ndimage as ndi
-from skimage import feature, measure, morphology, segmentation
+from skimage import feature, filters, measure, morphology, segmentation
 
 _MODEL_LOCK = threading.Lock()
 _CELLPOSE_MODEL: Any = None
@@ -103,13 +103,12 @@ def _normalize_to_uint8(img2d: np.ndarray) -> np.ndarray:
 
 
 def _segment_brightfield_organoid(img: np.ndarray) -> np.ndarray:
-    """Segment whole-organoid boundary from brightfield microscopy.
+    """Two-pass adaptive whole-organoid segmentation for brightfield microscopy.
 
-    Simple, interpretable 4-step pipeline (no learned weights to overfit):
-    1. Convert RGB/multichannel to grayscale luminance
-    2. Gaussian blur (7x7) to suppress well-rim noise
-    3. Global Otsu thresholding + morphological hole fill
-    4. Keep only the largest connected organoid component to reject debris
+    Pass 1 (Fast Global Otsu): Optimal on clean, uniformly illuminated wells.
+    Pass 2 (Flat-Field Illumination Normalization + Core-Centered Local Otsu):
+      Triggered automatically when Global Otsu bleeds into uneven well shading
+      or translucent Matrigel halos (>22% FOV or low solidity <0.72).
     """
     if img.ndim == 3:
         if img.shape[0] <= 4 and img.shape[1] > 16:
@@ -119,20 +118,95 @@ def _segment_brightfield_organoid(img: np.ndarray) -> np.ndarray:
     else:
         gray = img
     g8 = _normalize_to_uint8(gray)
-    blur = cv2.GaussianBlur(g8, (7, 7), 0)
-    _, binary = cv2.threshold(blur, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
-    mask_bool = binary > 0
+
+    # Pass 1: Fast Global Otsu
+    blur0 = cv2.GaussianBlur(g8, (7, 7), 0)
+    _, bin0 = cv2.threshold(blur0, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    m0 = morphology.remove_small_objects(bin0 > 0, max_size=500)
+    m0 = morphology.remove_small_holes(m0, max_size=1000)
+    int0 = segmentation.clear_border(m0)
+    if np.any(int0):
+        m0 = int0
+    lbl0 = measure.label(m0)
+    if lbl0.max() > 1:
+        vals, counts = np.unique(lbl0[lbl0 > 0], return_counts=True)
+        lbl0 = (lbl0 == int(vals[np.argmax(counts)])).astype(np.int32)
+
+    fov0 = float(np.mean(lbl0 > 0))
+    props0 = measure.regionprops(lbl0.astype(np.int32))
+    sol0 = float(props0[0].solidity) if props0 else 0.0
+    if 0.005 <= fov0 <= 0.22 and sol0 >= 0.72:
+        return lbl0.astype(np.int32)
+
+    # Pass 2: Flat-Field Illumination Correction + Core-Centered Local Otsu
+    small_w = max(64, g8.shape[1] // 4)
+    small_h = max(64, g8.shape[0] // 4)
+    small = cv2.resize(g8, (small_w, small_h), interpolation=cv2.INTER_AREA)
+    bg_small = cv2.morphologyEx(
+        small, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (65, 65))
+    )
+    bg_small = cv2.GaussianBlur(bg_small, (31, 31), 0)
+    bg = cv2.resize(bg_small, (g8.shape[1], g8.shape[0]), interpolation=cv2.INTER_LINEAR).astype(
+        np.float32
+    )
+    proc = np.clip((g8.astype(np.float32) / np.maximum(bg, 1.0)) * float(np.median(bg)), 0, 255).astype(
+        np.uint8
+    )
+    blur = cv2.GaussianBlur(proc, (7, 7), 0)
+
+    try:
+        t_low, _ = filters.threshold_multiotsu(blur, classes=3)
+    except Exception:
+        t_low = float(filters.threshold_otsu(blur))
+    seed = morphology.remove_small_objects(blur <= t_low, max_size=300)
+    seed_int = segmentation.clear_border(seed)
+    if np.any(seed_int):
+        seed = seed_int
+    if not np.any(seed):
+        _, binary = cv2.threshold(blur, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+        seed = morphology.remove_small_objects(binary > 0, max_size=300)
+        seed_int = segmentation.clear_border(seed)
+        if np.any(seed_int):
+            seed = seed_int
+
+    s_lbl = measure.label(seed)
+    if s_lbl.max() > 1:
+        cy_img, cx_img = blur.shape[0] * 0.5, blur.shape[1] * 0.5
+        best_lbl, best_score = 1, -1.0
+        for p in measure.regionprops(s_lbl):
+            dist_c = math.hypot(p.centroid[0] - cy_img, p.centroid[1] - cx_img)
+            sc = p.area / (1.0 + dist_c / 300.0)
+            if sc > best_score:
+                best_score, best_lbl = sc, p.label
+        seed = s_lbl == best_lbl
+
+    ys, xs = np.where(seed)
+    if len(ys) > 0:
+        h_s = max(60, int(ys.max() - ys.min()))
+        w_s = max(60, int(xs.max() - xs.min()))
+        pad_y, pad_x = int(1.1 * h_s), int(1.1 * w_s)
+        y0, y1 = max(0, int(ys.min()) - pad_y), min(blur.shape[0], int(ys.max()) + pad_y)
+        x0, x1 = max(0, int(xs.min()) - pad_x), min(blur.shape[1], int(xs.max()) + pad_x)
+        t_final = float(filters.threshold_otsu(blur[y0:y1, x0:x1]))
+    else:
+        t_final = float(filters.threshold_otsu(blur))
+
+    mask_bool = blur <= t_final
     mask_bool = morphology.remove_small_objects(mask_bool, max_size=500)
     mask_bool = morphology.remove_small_holes(mask_bool, max_size=1000)
-    # Remove dark well-rim / corner vignettes touching image borders if interior organoid exists
     interior = segmentation.clear_border(mask_bool)
     if np.any(interior):
         mask_bool = interior
+
     labels = measure.label(mask_bool)
-    if labels.max() > 1:
-        vals, counts = np.unique(labels[labels > 0], return_counts=True)
-        largest_id = int(vals[np.argmax(counts)])
-        labels = (labels == largest_id).astype(np.int32)
+    if labels.max() > 1 and np.any(seed):
+        overlap_vals = labels[seed & (labels > 0)]
+        if len(overlap_vals) > 0:
+            vals, counts = np.unique(overlap_vals, return_counts=True)
+            labels = (labels == int(vals[np.argmax(counts)])).astype(np.int32)
+        else:
+            vals, counts = np.unique(labels[labels > 0], return_counts=True)
+            labels = (labels == int(vals[np.argmax(counts)])).astype(np.int32)
     return labels.astype(np.int32)
 
 

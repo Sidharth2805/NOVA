@@ -31,7 +31,7 @@ def test_organoid_grouped_split_and_dice_accuracy(tmp_path: Path) -> None:
     assert res_clean["metrics"]["dice_score"] >= 0.90
     assert res_clean["metrics"]["iou_score"] >= 0.85
 
-    # Verify uneven illumination (>30% FOV) triggers explicit QC warning
+    # Verify uneven illumination (org06 d16) is now rescued by two-pass flat-field + local Otsu
     uneven = next(r for r in recs if r["sample_id"] == "org06" and r["timepoint"] == "d16")
     res_uneven = analyze_microscopy_image(
         DATASETS_DIR / uneven["image_path"],
@@ -39,8 +39,18 @@ def test_organoid_grouped_split_and_dice_accuracy(tmp_path: Path) -> None:
         mode="organoid_brightfield",
         ground_truth_mask_path=DATASETS_DIR / uneven["mask_path"],
     )
-    assert "dice_score" in res_uneven["metrics"]
-    assert any(">30%" in w for w in res_uneven["warnings"])
+    assert res_uneven["metrics"]["dice_score"] >= 0.80
+
+    # Verify genuinely oversized (>30% FOV) object still triggers explicit QC warning
+    import numpy as np
+    import tifffile
+
+    big_img = np.full((256, 256), 240, dtype=np.uint8)
+    big_img[25:230, 25:230] = 30
+    big_path = tmp_path / "oversized_organoid.tif"
+    tifffile.imwrite(big_path, big_img)
+    res_big = analyze_microscopy_image(big_path, tmp_path, mode="organoid_brightfield")
+    assert any(">30%" in w for w in res_big["warnings"])
 
 
 def test_zenodo_14363732_preprocessed_mea() -> None:

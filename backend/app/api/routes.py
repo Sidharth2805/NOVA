@@ -409,7 +409,7 @@ def get_model_validation_benchmark() -> dict[str, Any]:
                 "sample_id": rec["sample_id"],
                 "clone": rec["clone"],
                 "timepoint": rec["timepoint"],
-                "model_version": "opencv_otsu_clear_border_v1",
+                "model_version": "adaptive_flatfield_local_otsu_v2",
                 **acc,
             }
         )
@@ -417,13 +417,13 @@ def get_model_validation_benchmark() -> dict[str, Any]:
     mean_iou = round(float(np.mean([r["iou_score"] for r in results])), 4) if results else 0.0
     return {
         "dataset": "Zenodo 10301912 (CC-BY-4.0)",
-        "model_version": "opencv_otsu_clear_border_v1",
+        "model_version": "adaptive_flatfield_local_otsu_v2",
         "mean_dice": mean_dice,
         "mean_iou": mean_iou,
         "samples": results,
         "limitations": [
-            "Classical Otsu + clear_border struggles on uneven well illumination or Day 30 translucent Matrigel (>30% FOV QC warning).",
-            "Evaluated on 2D brightfield whole-organoid masks; Cellpose fluorescence is validated separately on 2-channel cells3d.",
+            "Two-pass flat-field + local Otsu handles uneven well illumination cleanly; faint translucent Day 25+ Matrigel rims may still slightly reduce recall.",
+            "Evaluated on 2D brightfield whole-organoid masks; Cellpose / dual-channel fluorescence is validated separately on 2-channel cells3d.",
         ],
     }
 
