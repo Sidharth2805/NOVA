@@ -1780,11 +1780,16 @@ export default function App() {
                     <div className="rounded-lg border border-teal-800/30 bg-[#062932]/75 backdrop-blur-md p-5 space-y-4">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
-                          <h3 className="text-sm font-semibold text-white">
-                            Model Validation Centre (Ground-Truth Benchmarking)
-                          </h3>
-                          <p className="text-xs text-[#d8cbbb]">
-                            Evaluates segmentation predictions against pixel-level .npy reference masks
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-sm font-semibold text-white">
+                              Global Model Validation Benchmark (Zenodo 10301912)
+                            </h3>
+                            <span className="text-[10px] font-semibold uppercase px-2 py-0.5 rounded bg-[#0c3d49] text-orange-400 border border-teal-700/50">
+                              System-Wide Reference
+                            </span>
+                          </div>
+                          <p className="text-xs text-[#d8cbbb] mt-1">
+                            Evaluates NOVA&apos;s segmentation model against fixed Zenodo 10301912 ground-truth .npy masks (independent of your selected study &quot;{activeExp.name}&quot;, which has {runs.length} analysis run(s)).
                           </p>
                         </div>
                         {validationQuery.data && (
