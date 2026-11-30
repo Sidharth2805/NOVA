@@ -40,6 +40,8 @@ def _load_mea_csv(file_path: Path) -> tuple[np.ndarray, float, list[str]]:
     arr = np.asarray(rows, dtype=np.float64)
     # First column is time if named 'time' or monotonically increasing
     if "time" in header[0].lower():
+        if arr.shape[1] < 2:
+            raise ValueError("MEA CSV must contain at least one electrode voltage column alongside time.")
         t = arr[:, 0]
         dt = float(np.median(np.diff(t)))
         fs_hz = round(1.0 / dt, 3) if dt > 0 else 10000.0
@@ -227,11 +229,12 @@ def analyze_mea_recording(
     ax1.set_ylabel("uV")
     ax1.set_title(f"Filtered Trace ({plot_ch}, {filter_desc})")
 
+    step = max(1, len(ch_names) // 12)
     for row_i, ch in enumerate(ch_names):
         if ch in spike_trains and len(spike_trains[ch]) > 0:
             ax2.vlines(spike_trains[ch], row_i + 0.6, row_i + 1.4, color="#2dd4bf", lw=0.8)
-    ax2.set_yticks(range(1, len(ch_names) + 1))
-    ax2.set_yticklabels(ch_names, fontsize=8)
+    ax2.set_yticks(range(1, len(ch_names) + 1, step))
+    ax2.set_yticklabels(ch_names[::step], fontsize=8)
     ax2.set_xlabel("Time (s)")
     ax2.set_title(f"Spike Raster ({len(valid_channels)}/{n_channels} valid channels)")
 
@@ -243,8 +246,8 @@ def analyze_mea_recording(
         dtype=np.float64,
     ).reshape(1, -1)
     im = ax3.imshow(ch_rate_vec, aspect="auto", cmap="magma")
-    ax3.set_xticks(range(len(ch_names)))
-    ax3.set_xticklabels(ch_names, fontsize=8)
+    ax3.set_xticks(range(0, len(ch_names), step))
+    ax3.set_xticklabels(ch_names[::step], fontsize=8)
     ax3.set_yticks([0])
     ax3.set_yticklabels(["Hz"], fontsize=8)
     ax3.set_title("Channel Firing-Rate Heatmap (Hz)")
