@@ -1659,7 +1659,7 @@ export default function App() {
                                 {label}
                               </div>
                               <img
-                                src={url}
+                                src={apiUrl(url)}
                                 alt={label}
                                 className="w-full rounded object-contain max-h-56"
                               />
