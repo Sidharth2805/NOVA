@@ -20,6 +20,7 @@ from typing import Any
 import cv2
 import numpy as np
 import tifffile
+from scipy import ndimage as ndi
 from skimage import feature, measure, morphology, segmentation
 
 _MODEL_LOCK = threading.Lock()
@@ -136,34 +137,59 @@ def _segment_brightfield_organoid(img: np.ndarray) -> np.ndarray:
 
 
 def _segment_cells_lightweight(img: np.ndarray) -> np.ndarray:
-    """Memory-light OpenCV + Watershed cell/nuclei segmentation (<20 MB RAM).
+    """Memory-light dual-channel Nuclei-Seeded Watershed cell segmentation (<20 MB RAM).
 
-    Used automatically on 512 MB cloud instances where PyTorch/Cellpose weights
-    would exceed container RAM limits.
+    For 2-channel fluorescence (cytoplasm ch0 + DAPI nuclei ch1), detects each
+    separated nucleus peak in the nuclei channel and expands cell boundaries via
+    watershed on the cytoplasm + distance map. Falls back gracefully for 1-channel images.
     """
+    has_nuclei_ch = False
     if img.ndim == 3:
         if img.shape[0] <= 4 and img.shape[1] > 16:
-            gray = np.max(img.astype(np.float32), axis=0)
+            cyto = img[0].astype(np.float32)
+            if img.shape[0] >= 2 and float(img[1].max()) > 0:
+                nuclei = img[1].astype(np.float32)
+                has_nuclei_ch = True
+            else:
+                nuclei = cyto
+            fg_raw = np.max(img.astype(np.float32), axis=0)
         else:
-            gray = np.max(img[:, :, :3].astype(np.float32), axis=-1)
+            cyto = img[:, :, 1].astype(np.float32) if img.shape[2] >= 2 else img[:, :, 0].astype(np.float32)
+            if img.shape[2] >= 3 and float(img[:, :, 2].max()) > 0 and not np.array_equal(img[:, :, 1], img[:, :, 2]):
+                nuclei = img[:, :, 2].astype(np.float32)
+                has_nuclei_ch = True
+            else:
+                nuclei = np.max(img[:, :, :3].astype(np.float32), axis=-1)
+            fg_raw = np.max(img[:, :, :3].astype(np.float32), axis=-1)
     else:
-        gray = img
-    g8 = _normalize_to_uint8(gray)
+        cyto = img.astype(np.float32)
+        nuclei = cyto
+        fg_raw = cyto
+
+    g8 = _normalize_to_uint8(fg_raw)
     blur = cv2.GaussianBlur(g8, (3, 3), 0)
     _, binary = cv2.threshold(blur, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     fg = morphology.remove_small_objects(binary > 0, max_size=15)
     if not np.any(fg):
         return np.zeros_like(g8, dtype=np.int32)
 
-    dist = cv2.distanceTransform(fg.astype(np.uint8), cv2.DIST_L2, 5)
-    # Use smoothed intensity peaks so touching cells split cleanly into individual nuclei
-    score = cv2.GaussianBlur(gray.astype(np.float32), (5, 5), 1.2)
+    if has_nuclei_ch:
+        nuc_u8 = _normalize_to_uint8(nuclei)
+        _, bin_nuc = cv2.threshold(cv2.GaussianBlur(nuc_u8, (3, 3), 0), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        seed_mask = morphology.remove_small_objects(bin_nuc > 0, max_size=6) & fg
+        seed_score = cv2.GaussianBlur(nuclei, (3, 3), 0.8)
+        min_dist = 5
+    else:
+        seed_mask = fg
+        seed_score = cv2.GaussianBlur(cyto, (5, 5), 1.2)
+        min_dist = 7
+
     coords = feature.peak_local_max(
-        score,
-        min_distance=7,
-        threshold_rel=0.15,
+        seed_score,
+        min_distance=min_dist,
+        threshold_rel=0.2,
         exclude_border=False,
-        labels=fg.astype(np.int32),
+        labels=seed_mask.astype(np.int32) if np.any(seed_mask) else fg.astype(np.int32),
     )
     if len(coords) == 0:
         return measure.label(fg).astype(np.int32)
@@ -171,11 +197,19 @@ def _segment_cells_lightweight(img: np.ndarray) -> np.ndarray:
     markers = np.zeros(g8.shape, dtype=np.int32)
     for idx, (r, c) in enumerate(coords, start=1):
         markers[r, c] = idx
-    # Watershed on combined negative intensity + distance so boundaries follow dim valleys between cells
-    norm_int = score / max(float(score.max()), 1e-6)
-    norm_dist = dist / max(float(dist.max()), 1e-6)
-    basin = -(0.7 * norm_int + 0.3 * norm_dist)
-    labels = segmentation.watershed(basin, markers, mask=fg)
+
+    # Ensure every foreground component has at least one seed so no cytoplasm-only cell is dropped
+    fg_cc = measure.label(fg)
+    next_id = len(coords) + 1
+    for prop in measure.regionprops(fg_cc):
+        if np.max(markers[fg_cc == prop.label]) == 0:
+            rr, cc = map(int, prop.centroid)
+            markers[rr, cc] = next_id
+            next_id += 1
+
+    # Partition touching cells cleanly along the midpoint between their nucleus seeds
+    dist_to_seed = ndi.distance_transform_edt(markers == 0)
+    labels = segmentation.watershed(dist_to_seed, markers, mask=fg)
     return labels.astype(np.int32)
 
 
