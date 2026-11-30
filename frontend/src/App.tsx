@@ -4,6 +4,7 @@ import {
   Accessibility,
   Activity,
   AlertTriangle,
+  ArrowUpDown,
   Bot,
   CheckCircle2,
   Clock,
@@ -52,6 +53,16 @@ import { api, apiUrl, type AnalysisRun, type Experiment } from "./services/api";
 
 type Tab = "overview" | "samples" | "inspector" | "validation" | "assistant";
 type ViewMode = "landing" | "workspace" | "privacy" | "terms";
+type InspectorSort =
+  | "newest"
+  | "oldest"
+  | "max_elements"
+  | "min_elements"
+  | "not_approved_first"
+  | "approved_first"
+  | "highest_firing"
+  | "microscopy_first"
+  | "mea_first";
 
 function FormattedAssistantText({ text }: { text: string }) {
   const lines = text.split("\n");
@@ -103,6 +114,8 @@ export default function App() {
   const [viewMode, setViewMode] = useState<ViewMode>("landing");
   const [selectedExpId, setSelectedExpId] = useState<number | null>(null);
   const [tab, setTab] = useState<Tab>("overview");
+  const [inspectorSort, setInspectorSort] = useState<InspectorSort>("newest");
+  const [inspectorModality, setInspectorModality] = useState<"all" | "microscopy" | "mea">("all");
   const [showNewExp, setShowNewExp] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
 
@@ -471,6 +484,45 @@ export default function App() {
   const activeExp: Experiment | undefined = detailQuery.data?.experiment;
   const samples = detailQuery.data?.samples ?? [];
   const runs = detailQuery.data?.runs ?? [];
+  const sortedRuns = [...runs]
+    .filter((r) => inspectorModality === "all" || r.modality === inspectorModality)
+    .sort((a, b) => {
+      const aElems = Number(a.metrics_json?.object_count ?? -1);
+      const bElems = Number(b.metrics_json?.object_count ?? -1);
+      const aRate = Number(a.metrics_json?.mean_firing_rate_hz ?? -1);
+      const bRate = Number(b.metrics_json?.mean_firing_rate_hz ?? -1);
+      const aApproved = a.review_status === "approved" ? 1 : 0;
+      const bApproved = b.review_status === "approved" ? 1 : 0;
+
+      switch (inspectorSort) {
+        case "oldest":
+          return a.id - b.id;
+        case "max_elements":
+          if (bElems !== aElems) return bElems - aElems;
+          return b.id - a.id;
+        case "min_elements":
+          if (aElems !== bElems) return aElems - bElems;
+          return a.id - b.id;
+        case "not_approved_first":
+          if (aApproved !== bApproved) return aApproved - bApproved;
+          return b.id - a.id;
+        case "approved_first":
+          if (bApproved !== aApproved) return bApproved - aApproved;
+          return b.id - a.id;
+        case "highest_firing":
+          if (bRate !== aRate) return bRate - aRate;
+          return b.id - a.id;
+        case "microscopy_first":
+          if (a.modality !== b.modality) return a.modality === "microscopy" ? -1 : 1;
+          return b.id - a.id;
+        case "mea_first":
+          if (a.modality !== b.modality) return a.modality === "mea" ? -1 : 1;
+          return b.id - a.id;
+        case "newest":
+        default:
+          return b.id - a.id;
+      }
+    });
   const qcReport = qualityQuery.data;
   const orch = orchestratedQuery.data;
   const compareGroups = compareQuery.data?.groups ?? [];
@@ -1588,7 +1640,58 @@ export default function App() {
                 {/* TAB 3: MICROSCOPY & MEA INSPECTOR */}
                 {tab === "inspector" && (
                   <div className="space-y-4 animate-panel">
-                    {runs.map((run: AnalysisRun) => (
+                    <div className="rounded-lg border border-teal-800/40 bg-[#062932]/85 backdrop-blur-md p-3.5 flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-white">
+                          <ArrowUpDown className="h-3.5 w-3.5 text-orange-400" />
+                          Sort Uploaded Results:
+                        </span>
+                        <select
+                          aria-label="Sort uploaded analysis runs"
+                          value={inspectorSort}
+                          onChange={(e) => setInspectorSort(e.target.value as InspectorSort)}
+                          className="rounded-md bg-[#031d24] border border-teal-700/60 px-3 py-1.5 text-xs text-white focus:outline-none focus:border-orange-500 cursor-pointer"
+                        >
+                          <option value="newest">Latest Uploaded First</option>
+                          <option value="oldest">First Uploaded First</option>
+                          <option value="max_elements">Maximum Elements / Cells in Image</option>
+                          <option value="min_elements">Minimum Elements / Cells in Image</option>
+                          <option value="not_approved_first">Not Approved / Flagged First</option>
+                          <option value="approved_first">Approved Results First</option>
+                          <option value="highest_firing">Highest MEA Firing Rate (Hz)</option>
+                          <option value="microscopy_first">Microscopy Images First</option>
+                          <option value="mea_first">MEA Recordings First</option>
+                        </select>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {(["all", "microscopy", "mea"] as const).map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => setInspectorModality(m)}
+                            className={`rounded-md px-2.5 py-1 text-xs font-medium border transition-colors cursor-pointer ${
+                              inspectorModality === m
+                                ? "bg-orange-600 border-orange-500 text-white"
+                                : "bg-[#031d24] border-teal-800/50 text-[#ede3ce] hover:border-teal-600"
+                            }`}
+                          >
+                            {m === "all" ? "All" : m === "microscopy" ? "Microscopy" : "MEA"}
+                          </button>
+                        ))}
+                        <span className="text-[11px] font-mono text-[#d8cbbb] ml-1">
+                          Showing {sortedRuns.length}/{runs.length}
+                        </span>
+                      </div>
+                    </div>
+
+                    {sortedRuns.length === 0 && (
+                      <div className="rounded-lg border border-teal-800/30 bg-[#062932]/75 p-6 text-center text-xs text-[#d8cbbb]">
+                        No analysis runs match the selected filter.
+                      </div>
+                    )}
+
+                    {sortedRuns.map((run: AnalysisRun) => (
                       <div
                         key={run.id}
                         className="rounded-lg border border-teal-800/30 bg-[#062932]/75 backdrop-blur-md p-4 space-y-3 transition-colors hover:border-teal-700/50"
@@ -1605,10 +1708,10 @@ export default function App() {
                           </div>
                           <div className="flex items-center gap-2">
                             <span
-                              className={`text-[11px] px-2 py-0.5 rounded ${
-                                run.review_status === "flagged"
-                                  ? "bg-rose-500/15 text-[#fbf7ee] border border-teal-500/30"
-                                  : "bg-rose-500/15 text-[#fbf7ee] border border-teal-500/30"
+                              className={`text-[11px] px-2 py-0.5 rounded font-semibold ${
+                                run.review_status === "approved"
+                                  ? "bg-emerald-950/60 text-emerald-200 border border-emerald-700/60"
+                                  : "bg-red-950/60 text-red-200 border border-red-700/60"
                               }`}
                             >
                               {run.review_status.toUpperCase()}
