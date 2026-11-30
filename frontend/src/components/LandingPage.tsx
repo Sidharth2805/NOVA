@@ -6,7 +6,6 @@ import {
   Brain,
   Compass,
   FileSpreadsheet,
-  FlaskConical,
   GitCompareArrows,
   Microscope,
   Play,
@@ -452,9 +451,11 @@ export function LandingPage({ onStart, onOpenPrivacy, onOpenTerms }: LandingPage
       <header className="relative z-10 border-b border-teal-800/40 bg-[#062932] backdrop-blur-md">
         <div className="max-w-7xl mx-auto px-6 py-4 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div className="p-2 rounded-md bg-teal-500/10 border border-teal-500/30 text-orange-400">
-              <FlaskConical className="h-5 w-5" />
-            </div>
+            <img
+              src="/nova_logo.png"
+              alt="Project NOVA Logo"
+              className="h-10 w-10 rounded-md object-cover border border-orange-500/40 shrink-0"
+            />
             <div>
               <span className="text-base font-bold text-white tracking-tight">OrganoidScope</span>
               <span className="hidden sm:inline-block ml-2.5 text-xs font-mono text-orange-400/90 tracking-wider">

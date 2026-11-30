@@ -610,9 +610,11 @@ export default function App() {
       {/* Sidebar */}
       <aside className="relative z-10 w-72 shrink-0 border-r border-teal-800/40 bg-[#062932]/75 backdrop-blur-md backdrop-blur-xs p-4 flex flex-col gap-4">
         <div className="flex items-center gap-2.5 pb-3 border-b border-teal-800/30">
-          <div className="p-2 rounded-md bg-teal-500/10 border border-teal-500/20 text-orange-400">
-            <FlaskConical className="h-5 w-5" />
-          </div>
+          <img
+            src="/nova_logo.png"
+            alt="Project NOVA Logo"
+            className="h-9 w-9 rounded-md object-cover border border-orange-500/40 shrink-0"
+          />
           <div>
             <h1 className="text-sm font-semibold text-white leading-tight tracking-tight">
               OrganoidScope
