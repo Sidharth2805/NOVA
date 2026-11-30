@@ -20,7 +20,7 @@ from typing import Any
 import cv2
 import numpy as np
 import tifffile
-from skimage import measure, morphology, segmentation
+from skimage import feature, measure, morphology, segmentation
 
 _MODEL_LOCK = threading.Lock()
 _CELLPOSE_MODEL: Any = None
@@ -156,15 +156,26 @@ def _segment_cells_lightweight(img: np.ndarray) -> np.ndarray:
         return np.zeros_like(g8, dtype=np.int32)
 
     dist = cv2.distanceTransform(fg.astype(np.uint8), cv2.DIST_L2, 5)
-    max_d = float(dist.max())
-    if max_d <= 0:
+    # Use smoothed intensity peaks so touching cells split cleanly into individual nuclei
+    score = cv2.GaussianBlur(gray.astype(np.float32), (5, 5), 1.2)
+    coords = feature.peak_local_max(
+        score,
+        min_distance=7,
+        threshold_rel=0.15,
+        exclude_border=False,
+        labels=fg.astype(np.int32),
+    )
+    if len(coords) == 0:
         return measure.label(fg).astype(np.int32)
 
-    sure_fg = dist > (0.35 * max_d)
-    markers = measure.label(sure_fg)
-    if markers.max() == 0:
-        return measure.label(fg).astype(np.int32)
-    labels = segmentation.watershed(-dist, markers, mask=fg)
+    markers = np.zeros(g8.shape, dtype=np.int32)
+    for idx, (r, c) in enumerate(coords, start=1):
+        markers[r, c] = idx
+    # Watershed on combined negative intensity + distance so boundaries follow dim valleys between cells
+    norm_int = score / max(float(score.max()), 1e-6)
+    norm_dist = dist / max(float(dist.max()), 1e-6)
+    basin = -(0.7 * norm_int + 0.3 * norm_dist)
+    labels = segmentation.watershed(basin, markers, mask=fg)
     return labels.astype(np.int32)
 
 
