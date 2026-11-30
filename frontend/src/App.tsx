@@ -48,7 +48,7 @@ import { LandingPage } from "./components/LandingPage";
 import { LegalPage } from "./components/LegalPages";
 import { NeuralBackground } from "./components/NeuralBackground";
 import { useAccessibility } from "./hooks/useAccessibility";
-import { api, type AnalysisRun, type Experiment } from "./services/api";
+import { api, apiUrl, type AnalysisRun, type Experiment } from "./services/api";
 
 type Tab = "overview" | "samples" | "inspector" | "validation" | "assistant";
 type ViewMode = "landing" | "workspace" | "privacy" | "terms";
@@ -149,11 +149,12 @@ export default function App() {
     return () => clearInterval(id);
   }, [aiStartedAt]);
 
-  // Keep session warm while the user actively has the app open in a visible tab
+  // Wake backend silently on load and keep session warm while tab is visible
   useEffect(() => {
+    fetch(apiUrl("/health")).catch(() => {});
     const id = setInterval(() => {
       if (document.visibilityState === "visible") {
-        fetch("/health").catch(() => {});
+        fetch(apiUrl("/health")).catch(() => {});
       }
     }, 10 * 60 * 1000);
     return () => clearInterval(id);
@@ -730,7 +731,7 @@ export default function App() {
                 </div>
                 <div className="flex items-center gap-2">
                   <a
-                    href={`/api/experiments/${activeExp.id}/export/csv`}
+                    href={apiUrl(`/api/experiments/${activeExp.id}/export/csv`)}
                     target="_blank"
                     rel="noreferrer"
                     className="inline-flex items-center gap-1.5 rounded-md border border-teal-700/50 bg-[#0c3d49] hover:bg-[#174450] px-3 py-2 text-xs font-medium text-white transition-colors"
@@ -739,7 +740,7 @@ export default function App() {
                     <FileSpreadsheet className="h-3.5 w-3.5 text-orange-400" /> Export CSV
                   </a>
                   <a
-                    href={`/api/experiments/${activeExp.id}/report?include_ai=false`}
+                    href={apiUrl(`/api/experiments/${activeExp.id}/report?include_ai=false`)}
                     target="_blank"
                     rel="noreferrer"
                     className="inline-flex items-center gap-1.5 rounded-md border border-teal-700/50 bg-[#0c3d49] hover:bg-[#174450] px-3 py-2 text-xs font-medium text-white transition-colors"
@@ -748,7 +749,7 @@ export default function App() {
                     <FileDown className="h-3.5 w-3.5 text-orange-400" /> Normal PDF
                   </a>
                   <a
-                    href={`/api/experiments/${activeExp.id}/report?include_ai=true`}
+                    href={apiUrl(`/api/experiments/${activeExp.id}/report?include_ai=true`)}
                     target="_blank"
                     rel="noreferrer"
                     className="inline-flex items-center gap-1.5 rounded-md bg-orange-600 hover:bg-orange-500 text-white font-semibold px-3.5 py-2 text-xs font-medium text-white transition-colors"

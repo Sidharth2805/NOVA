@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { BookOpen, FileDown, HelpCircle, Send, X } from "lucide-react";
+import { apiUrl } from "../services/api";
 
 interface GuideChatbotProps {
   isOpen: boolean;
@@ -174,7 +175,7 @@ export function GuideChatbot({
       {activeExpId !== null && (
         <div className="px-3 py-2 border-t border-teal-800/40 bg-[#08323c] flex gap-2">
           <a
-            href={`/api/experiments/${activeExpId}/report?include_ai=false`}
+            href={apiUrl(`/api/experiments/${activeExpId}/report?include_ai=false`)}
             target="_blank"
             rel="noreferrer"
             className="flex-1 inline-flex items-center justify-center gap-1 rounded border border-teal-700/50 bg-[#0c3d49] hover:bg-[#174450] py-1 text-[11px] text-white"
@@ -182,7 +183,7 @@ export function GuideChatbot({
             <FileDown className="h-3 w-3" /> Normal PDF
           </a>
           <a
-            href={`/api/experiments/${activeExpId}/report?include_ai=true`}
+            href={apiUrl(`/api/experiments/${activeExpId}/report?include_ai=true`)}
             target="_blank"
             rel="noreferrer"
             className="flex-1 inline-flex items-center justify-center gap-1 rounded bg-orange-600 hover:bg-orange-500 text-white font-semibold font-semibold py-1 text-[11px]"

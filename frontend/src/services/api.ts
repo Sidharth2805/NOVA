@@ -149,8 +149,18 @@ export interface TimecourseResponse {
   }[];
 }
 
+export const API_BASE = (
+  (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL || ""
+).replace(/\/$/, "");
+
+export function apiUrl(path: string): string {
+  if (!path) return path;
+  if (path.startsWith("http://") || path.startsWith("https://")) return path;
+  return `${API_BASE}${path.startsWith("/") ? path : `/${path}`}`;
+}
+
 async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, init);
+  const res = await fetch(apiUrl(url), init);
   if (!res.ok) {
     const txt = await res.text();
     throw new Error(txt || `HTTP ${res.status}`);
