@@ -149,6 +149,16 @@ export default function App() {
     return () => clearInterval(id);
   }, [aiStartedAt]);
 
+  // Keep session warm while the user actively has the app open in a visible tab
+  useEffect(() => {
+    const id = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        fetch("/health").catch(() => {});
+      }
+    }, 10 * 60 * 1000);
+    return () => clearInterval(id);
+  }, []);
+
   // AI Assistant state
   const [question, setQuestion] = useState("");
   const [aiHistory, setAiHistory] = useState<
