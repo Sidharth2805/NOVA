@@ -11,6 +11,7 @@ from __future__ import annotations
 import gc
 import hashlib
 import math
+import os
 import threading
 import time
 from pathlib import Path
@@ -134,6 +135,39 @@ def _segment_brightfield_organoid(img: np.ndarray) -> np.ndarray:
     return labels.astype(np.int32)
 
 
+def _segment_cells_lightweight(img: np.ndarray) -> np.ndarray:
+    """Memory-light OpenCV + Watershed cell/nuclei segmentation (<20 MB RAM).
+
+    Used automatically on 512 MB cloud instances where PyTorch/Cellpose weights
+    would exceed container RAM limits.
+    """
+    if img.ndim == 3:
+        if img.shape[0] <= 4 and img.shape[1] > 16:
+            gray = np.max(img.astype(np.float32), axis=0)
+        else:
+            gray = np.max(img[:, :, :3].astype(np.float32), axis=-1)
+    else:
+        gray = img
+    g8 = _normalize_to_uint8(gray)
+    blur = cv2.GaussianBlur(g8, (3, 3), 0)
+    _, binary = cv2.threshold(blur, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    fg = morphology.remove_small_objects(binary > 0, max_size=15)
+    if not np.any(fg):
+        return np.zeros_like(g8, dtype=np.int32)
+
+    dist = cv2.distanceTransform(fg.astype(np.uint8), cv2.DIST_L2, 5)
+    max_d = float(dist.max())
+    if max_d <= 0:
+        return measure.label(fg).astype(np.int32)
+
+    sure_fg = dist > (0.35 * max_d)
+    markers = measure.label(sure_fg)
+    if markers.max() == 0:
+        return measure.label(fg).astype(np.int32)
+    labels = segmentation.watershed(-dist, markers, mask=fg)
+    return labels.astype(np.int32)
+
+
 def compute_mask_accuracy(pred_mask: np.ndarray, gt_mask: np.ndarray) -> dict[str, float]:
     """Compute Dice, IoU, and relative area error (%) against a binary ground-truth mask."""
     pred = pred_mask > 0
@@ -231,43 +265,53 @@ def analyze_microscopy_image(
 
     with _MODEL_LOCK:
         if mode == "cellpose":
-            model = _get_cellpose_model()
-            eval_img = img
-            # Downscale oversized images (>1024px) to stay safe on 8 GB RAM CPU
-            scale_factor = 1.0
-            max_dim = max(height, width)
-            if max_dim > 1024:
-                scale_factor = 1024.0 / max_dim
+            if (
+                os.environ.get("RENDER", "").lower() == "true"
+                and os.environ.get("ALLOW_CELLPOSE_ON_RENDER", "").lower() != "true"
+            ):
+                masks = _segment_cells_lightweight(img)
+                model_used = "opencv_watershed_cloud_fallback"
                 warnings.append(
-                    f"Image ({width}x{height}) downscaled by {scale_factor:.3f} for CPU memory safety."
+                    "Used lightweight OpenCV watershed cell segmentation on cloud free tier (512 MB RAM limit)."
                 )
-                if img.ndim == 3:
-                    eval_img = np.stack(
-                        [
-                            cv2.resize(
-                                img[c],
-                                (int(width * scale_factor), int(height * scale_factor)),
-                                interpolation=cv2.INTER_AREA,
-                            )
-                            for c in range(img.shape[0])
-                        ],
-                        axis=0,
+            else:
+                model = _get_cellpose_model()
+                eval_img = img
+                # Downscale oversized images (>1024px) to stay safe on 8 GB RAM CPU
+                scale_factor = 1.0
+                max_dim = max(height, width)
+                if max_dim > 1024:
+                    scale_factor = 1024.0 / max_dim
+                    warnings.append(
+                        f"Image ({width}x{height}) downscaled by {scale_factor:.3f} for CPU memory safety."
                     )
-                else:
-                    eval_img = cv2.resize(
-                        img,
-                        (int(width * scale_factor), int(height * scale_factor)),
-                        interpolation=cv2.INTER_AREA,
-                    )
+                    if img.ndim == 3:
+                        eval_img = np.stack(
+                            [
+                                cv2.resize(
+                                    img[c],
+                                    (int(width * scale_factor), int(height * scale_factor)),
+                                    interpolation=cv2.INTER_AREA,
+                                )
+                                for c in range(img.shape[0])
+                            ],
+                            axis=0,
+                        )
+                    else:
+                        eval_img = cv2.resize(
+                            img,
+                            (int(width * scale_factor), int(height * scale_factor)),
+                            interpolation=cv2.INTER_AREA,
+                        )
 
-            ch_axis = 0 if eval_img.ndim == 3 else None
-            masks, _, _ = model.eval(eval_img, channel_axis=ch_axis, diameter=diameter)
-            if scale_factor != 1.0:
-                masks = cv2.resize(
-                    masks.astype(np.int32), (width, height), interpolation=cv2.INTER_NEAREST
-                )
-            model_used = f"cellpose:{_CELLPOSE_VERSION}"
-            gc.collect()
+                ch_axis = 0 if eval_img.ndim == 3 else None
+                masks, _, _ = model.eval(eval_img, channel_axis=ch_axis, diameter=diameter)
+                if scale_factor != 1.0:
+                    masks = cv2.resize(
+                        masks.astype(np.int32), (width, height), interpolation=cv2.INTER_NEAREST
+                    )
+                model_used = f"cellpose:{_CELLPOSE_VERSION}"
+                gc.collect()
         elif mode == "organoid_brightfield":
             masks = _segment_brightfield_organoid(img)
             model_used = "opencv_otsu_morphology"

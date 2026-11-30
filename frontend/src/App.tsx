@@ -323,8 +323,12 @@ export default function App() {
           : null
       );
     },
-    onError: () => {
+    onError: (err) => {
       setUploadTimer(null);
+      setActionNotice(
+        `Failed to analyze uploaded file: ${err instanceof Error ? err.message : String(err)}`
+      );
+      setTimeout(() => setActionNotice(null), 6000);
     },
   });
 
@@ -387,8 +391,12 @@ export default function App() {
           : null
       );
     },
-    onError: () => {
+    onError: (err) => {
       setUploadTimer(null);
+      setActionNotice(
+        `Failed to analyze uploaded file: ${err instanceof Error ? err.message : String(err)}`
+      );
+      setTimeout(() => setActionNotice(null), 6000);
     },
   });
 
