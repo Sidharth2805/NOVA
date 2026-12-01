@@ -431,9 +431,12 @@ def analyze_microscopy_image(
                     )
                 model_used = f"cellpose:{_CELLPOSE_VERSION}"
                 gc.collect()
+        elif mode == "cell_watershed":
+            masks = _segment_cells_lightweight(img)
+            model_used = "opencv_nuclei_watershed_v2"
         elif mode == "organoid_brightfield":
             masks = _segment_brightfield_organoid(img)
-            model_used = "opencv_otsu_morphology"
+            model_used = "adaptive_flatfield_local_otsu_v2"
         else:
             raise ValueError(f"Unsupported segmentation mode: {mode}")
 

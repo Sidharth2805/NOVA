@@ -597,28 +597,63 @@ def download_report(
 @router.post("/demo/seed")
 def seed_demo_experiment(
     fast_mode: bool = True,
+    refresh: bool = False,
     session: Session = Depends(get_session),
 ) -> dict[str, Any]:
     """Seed a curated multimodal benchmark experiment from datasets/manifest.json."""
     study_code = "DEMO-NEUROMOD-01"
     existing = session.exec(select(Experiment).where(Experiment.study_code == study_code)).first()
     if existing:
-        return {"experiment_id": existing.id, "status": "already_exists"}
+        existing_samples = list(
+            session.exec(select(OrganoidSample).where(OrganoidSample.experiment_id == existing.id)).all()
+        )
+        ex_sample_ids = [s.id for s in existing_samples if s.id is not None]
+        ex_runs = (
+            list(session.exec(select(AnalysisRun).where(AnalysisRun.sample_id.in_(ex_sample_ids))).all())
+            if ex_sample_ids
+            else []
+        )
+        needs_refresh = refresh or len(ex_runs) == 0
+        if not needs_refresh:
+            for r in ex_runs:
+                if r.modality == "microscopy" and (r.metadata_json or {}).get("mode") == "organoid_brightfield":
+                    needs_refresh = True
+                    break
+                for url in (r.artifacts_json or {}).values():
+                    fname = Path(str(url)).name
+                    if fname and not session.get(ArtifactBlob, fname):
+                        needs_refresh = True
+                        break
+                if needs_refresh:
+                    break
+
+        if not needs_refresh:
+            return {"experiment_id": existing.id, "status": "already_exists"}
+
+        # Cleanly purge stale demo samples/runs so Seed Demo regenerates fresh metrics & DB images
+        _delete_run_artifacts(ex_runs, session)
+        for r in ex_runs:
+            session.delete(r)
+        session.flush()
+        for s in existing_samples:
+            session.delete(s)
+        session.flush()
+        exp = existing
+    else:
+        exp = Experiment(
+            name="NeuroMod-X Dose-Response & Timecourse (Benchmark)",
+            study_code=study_code,
+            description="Curated multimodal benchmark linking 2-channel microscopy and 4-channel MEA across doses and timepoints.",
+            cell_line="iPSC-derived cortical organoid (Synthetic Benchmark)",
+            is_synthetic=True,
+        )
+        session.add(exp)
+        session.commit()
+        session.refresh(exp)
 
     manifest_path = REPO_ROOT / "datasets" / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     synth = manifest["synthetic_matched_benchmark"]
-
-    exp = Experiment(
-        name="NeuroMod-X Dose-Response & Timecourse (Benchmark)",
-        study_code=study_code,
-        description="Curated multimodal benchmark linking 2-channel microscopy and 4-channel MEA across doses and timepoints.",
-        cell_line="iPSC-derived cortical organoid (Synthetic Benchmark)",
-        is_synthetic=True,
-    )
-    session.add(exp)
-    session.commit()
-    session.refresh(exp)
 
     # Seed Control (d14, n=3) + NeuroMod-X 1.0 uM (d14, n=3) + NeuroMod-X 10.0 uM (d14, n=3) + d07/d21 for longitudinal
     selected = [
@@ -628,7 +663,7 @@ def seed_demo_experiment(
         or (r["treatment"] in {"Control", "NeuroMod-X"} and r["concentration"] in {0.0, 10.0} and r["timepoint"] in {"d07", "d21"} and r["biological_replicate"] == 1)
     ]
 
-    img_mode = "organoid_brightfield" if fast_mode else "cellpose"
+    img_mode = "cell_watershed" if fast_mode else "cellpose"
     created_samples = 0
     created_runs = 0
     for rec in selected:
