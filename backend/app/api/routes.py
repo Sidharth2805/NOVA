@@ -428,6 +428,107 @@ def get_model_validation_benchmark() -> dict[str, Any]:
     }
 
 
+@router.get("/experiments/{experiment_id}/validation")
+def get_experiment_validation(
+    experiment_id: int, session: Session = Depends(get_session)
+) -> dict[str, Any]:
+    """Experiment-scoped Model Validation report built strictly from this experiment's runs."""
+    import numpy as np
+
+    exp, samples, runs = _load_exp_data(experiment_id, session)
+    sample_map = {s.id: s for s in samples}
+
+    microscopy_rows: list[dict[str, Any]] = []
+    mea_rows: list[dict[str, Any]] = []
+    passed_count = 0
+
+    for run in runs:
+        s = sample_map.get(run.sample_id)
+        m = run.metrics_json or {}
+        meta = run.metadata_json or {}
+        warns = run.warnings_json or []
+        is_pass = run.review_status == "approved" and len(warns) == 0
+        if is_pass:
+            passed_count += 1
+
+        if run.modality == "microscopy":
+            w_px = float(meta.get("width_px") or 0)
+            h_px = float(meta.get("height_px") or 0)
+            fov_pct = (
+                round((float(m.get("total_area_px") or 0) / (w_px * h_px) * 100.0), 2)
+                if (w_px > 0 and h_px > 0)
+                else None
+            )
+            microscopy_rows.append(
+                {
+                    "run_id": run.id,
+                    "sample_code": s.sample_code if s else f"sample_{run.sample_id}",
+                    "treatment": s.treatment if s else "Unknown",
+                    "timepoint": s.timepoint if s else "-",
+                    "file_name": run.file_name,
+                    "model_version": run.model_version,
+                    "object_count": m.get("object_count"),
+                    "mean_solidity": m.get("mean_solidity"),
+                    "mean_circularity": m.get("mean_circularity"),
+                    "blur_laplacian_var": m.get("blur_laplacian_var"),
+                    "fov_coverage_pct": fov_pct,
+                    "dice_score": m.get("dice_score"),
+                    "iou_score": m.get("iou_score"),
+                    "review_status": run.review_status,
+                    "warnings": warns,
+                    "validation_status": "PASS" if is_pass else "REVIEW",
+                }
+            )
+        elif run.modality == "mea":
+            n_ch = int(meta.get("n_channels") or 0)
+            valid_ch = len(meta.get("valid_channels") or [])
+            ch_pass_pct = round((valid_ch / n_ch) * 100.0, 1) if n_ch > 0 else None
+            mea_rows.append(
+                {
+                    "run_id": run.id,
+                    "sample_code": s.sample_code if s else f"sample_{run.sample_id}",
+                    "treatment": s.treatment if s else "Unknown",
+                    "timepoint": s.timepoint if s else "-",
+                    "file_name": run.file_name,
+                    "model_version": run.model_version,
+                    "total_spikes": m.get("total_spikes"),
+                    "mean_firing_rate_hz": m.get("mean_firing_rate_hz"),
+                    "synchrony_index": m.get("synchrony_index"),
+                    "valid_channels": valid_ch,
+                    "total_channels": n_ch,
+                    "channel_pass_pct": ch_pass_pct,
+                    "noisy_channels": len(meta.get("noisy_channels") or []),
+                    "dead_channels": len(meta.get("dead_channels") or []),
+                    "review_status": run.review_status,
+                    "warnings": warns,
+                    "validation_status": "PASS" if is_pass else "REVIEW",
+                }
+            )
+
+    solidities = [float(r["mean_solidity"]) for r in microscopy_rows if r["mean_solidity"] is not None]
+    blurs = [float(r["blur_laplacian_var"]) for r in microscopy_rows if r["blur_laplacian_var"] is not None]
+    dices = [float(r["dice_score"]) for r in microscopy_rows if r["dice_score"] is not None]
+    ious = [float(r["iou_score"]) for r in microscopy_rows if r["iou_score"] is not None]
+    ch_passes = [float(r["channel_pass_pct"]) for r in mea_rows if r["channel_pass_pct"] is not None]
+
+    return {
+        "experiment_id": exp.id,
+        "experiment_name": exp.name,
+        "study_code": exp.study_code,
+        "total_runs": len(runs),
+        "passed_runs": passed_count,
+        "summary": {
+            "mean_solidity": round(float(np.mean(solidities)), 4) if solidities else None,
+            "mean_blur_laplacian_var": round(float(np.mean(blurs)), 2) if blurs else None,
+            "mean_dice": round(float(np.mean(dices)), 4) if dices else None,
+            "mean_iou": round(float(np.mean(ious)), 4) if ious else None,
+            "mean_mea_channel_pass_pct": round(float(np.mean(ch_passes)), 1) if ch_passes else None,
+        },
+        "microscopy_runs": microscopy_rows,
+        "mea_runs": mea_rows,
+    }
+
+
 @router.get("/experiments/{experiment_id}/compare")
 def get_experiment_comparison(
     experiment_id: int,

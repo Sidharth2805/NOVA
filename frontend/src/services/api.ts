@@ -75,6 +75,58 @@ export interface ValidationBenchmark {
   limitations: string[];
 }
 
+export interface ExperimentValidation {
+  experiment_id: number;
+  experiment_name: string;
+  study_code: string;
+  total_runs: number;
+  passed_runs: number;
+  summary: {
+    mean_solidity: number | null;
+    mean_blur_laplacian_var: number | null;
+    mean_dice: number | null;
+    mean_iou: number | null;
+    mean_mea_channel_pass_pct: number | null;
+  };
+  microscopy_runs: {
+    run_id: number;
+    sample_code: string;
+    treatment: string;
+    timepoint: string;
+    file_name: string;
+    model_version: string;
+    object_count: number | null;
+    mean_solidity: number | null;
+    mean_circularity: number | null;
+    blur_laplacian_var: number | null;
+    fov_coverage_pct: number | null;
+    dice_score: number | null;
+    iou_score: number | null;
+    review_status: string;
+    warnings: string[];
+    validation_status: "PASS" | "REVIEW";
+  }[];
+  mea_runs: {
+    run_id: number;
+    sample_code: string;
+    treatment: string;
+    timepoint: string;
+    file_name: string;
+    model_version: string;
+    total_spikes: number | null;
+    mean_firing_rate_hz: number | null;
+    synchrony_index: number | null;
+    valid_channels: number;
+    total_channels: number;
+    channel_pass_pct: number | null;
+    noisy_channels: number;
+    dead_channels: number;
+    review_status: string;
+    warnings: string[];
+    validation_status: "PASS" | "REVIEW";
+  }[];
+}
+
 export interface AnalysisRun {
   id: number;
   sample_id: number;
@@ -214,6 +266,8 @@ export const api = {
   getOrchestrated: (expId: number) =>
     jsonFetch<OrchestratedReport>(`/api/experiments/${expId}/orchestrate`),
   getValidationBenchmark: () => jsonFetch<ValidationBenchmark>("/api/validation/benchmark"),
+  getExperimentValidation: (expId: number) =>
+    jsonFetch<ExperimentValidation>(`/api/experiments/${expId}/validation`),
   getCompare: (expId: number) => jsonFetch<{ groups: GroupComparison[] }>(`/api/experiments/${expId}/compare`),
   getTimecourse: (expId: number) => jsonFetch<TimecourseResponse>(`/api/experiments/${expId}/timecourse`),
   askAssistant: (expId: number, question: string) =>

@@ -223,9 +223,9 @@ export default function App() {
   });
 
   const validationQuery = useQuery({
-    queryKey: ["validation-benchmark"],
-    queryFn: api.getValidationBenchmark,
-    enabled: tab === "validation",
+    queryKey: ["exp-validation", activeExpId],
+    queryFn: () => api.getExperimentValidation(activeExpId!),
+    enabled: activeExpId !== null && tab === "validation",
   });
 
   const invalidateExp = (id: number | null) => {
@@ -236,7 +236,8 @@ export default function App() {
         qc.invalidateQueries({ queryKey: ["exp-qc", id] }),
         qc.invalidateQueries({ queryKey: ["exp-compare", id] }),
         qc.invalidateQueries({ queryKey: ["exp-tc", id] }),
-        qc.invalidateQueries({ queryKey: ["exp-orch", id] })
+        qc.invalidateQueries({ queryKey: ["exp-orch", id] }),
+        qc.invalidateQueries({ queryKey: ["exp-validation", id] })
       );
     }
     return Promise.all(tasks);
@@ -1776,7 +1777,7 @@ export default function App() {
                   </div>
                 )}
 
-                {/* TAB 4: MODEL VALIDATION CENTRE */}
+                {/* TAB 4: MODEL VALIDATION CENTRE (STRICTLY SCOPED TO ACTIVE EXPERIMENT) */}
                 {tab === "validation" && (
                   <div className="space-y-4 animate-panel">
                     <div className="rounded-lg border border-teal-800/30 bg-[#062932]/75 backdrop-blur-md p-5 space-y-4">
@@ -1784,31 +1785,48 @@ export default function App() {
                         <div>
                           <div className="flex flex-wrap items-center gap-2">
                             <h3 className="text-sm font-semibold text-white">
-                              Global Model Validation Benchmark (Zenodo 10301912)
+                              Model Validation Report: {activeExp.name}
                             </h3>
                             <span className="text-[10px] font-semibold uppercase px-2 py-0.5 rounded bg-[#0c3d49] text-orange-400 border border-teal-700/50">
-                              System-Wide Reference
+                              Study {activeExp.study_code} Only
                             </span>
                           </div>
                           <p className="text-xs text-[#d8cbbb] mt-1">
-                            Evaluates NOVA&apos;s segmentation model against fixed Zenodo 10301912 ground-truth .npy masks (independent of your selected study &quot;{activeExp.name}&quot;, which has {runs.length} analysis run(s)).
+                            Evaluates segmentation quality, focus sharpness, and MEA channel integrity strictly for data uploaded to &quot;{activeExp.name}&quot;.
                           </p>
                         </div>
-                        {validationQuery.data && (
-                          <div className="flex gap-3 text-xs font-mono">
-                            <span className="px-2.5 py-1 rounded bg-teal-500/10 text-orange-400 border border-teal-500/30">
-                              Mean Dice: {validationQuery.data.mean_dice}
+                        {validationQuery.data && validationQuery.data.total_runs > 0 && (
+                          <div className="flex flex-wrap gap-2 text-xs font-mono">
+                            <span className="px-2.5 py-1 rounded bg-emerald-950/60 text-emerald-200 border border-emerald-700/60">
+                              Passed: {validationQuery.data.passed_runs}/{validationQuery.data.total_runs}
                             </span>
-                            <span className="px-2.5 py-1 rounded bg-rose-500/10 text-[#fbf7ee] border border-teal-500/30">
-                              Mean IoU: {validationQuery.data.mean_iou}
-                            </span>
+                            {validationQuery.data.summary.mean_solidity !== null && (
+                              <span className="px-2.5 py-1 rounded bg-teal-500/10 text-orange-400 border border-teal-500/30">
+                                Mean Solidity: {validationQuery.data.summary.mean_solidity}
+                              </span>
+                            )}
+                            {validationQuery.data.summary.mean_blur_laplacian_var !== null && (
+                              <span className="px-2.5 py-1 rounded bg-[#031d24] text-[#fbf7ee] border border-teal-700/50">
+                                Mean Sharpness: {validationQuery.data.summary.mean_blur_laplacian_var}
+                              </span>
+                            )}
+                            {validationQuery.data.summary.mean_mea_channel_pass_pct !== null && (
+                              <span className="px-2.5 py-1 rounded bg-[#031d24] text-teal-300 border border-teal-700/50">
+                                MEA Channel Pass: {validationQuery.data.summary.mean_mea_channel_pass_pct}%
+                              </span>
+                            )}
+                            {validationQuery.data.summary.mean_dice !== null && (
+                              <span className="px-2.5 py-1 rounded bg-orange-950/60 text-orange-300 border border-orange-600/50">
+                                Mean Dice: {validationQuery.data.summary.mean_dice}
+                              </span>
+                            )}
                           </div>
                         )}
                       </div>
 
                       {validationQuery.isLoading && (
                         <div className="flex items-center gap-2 text-xs text-[#d8cbbb]">
-                          <Loader2 className="h-4 w-4 animate-spin text-orange-400" /> Running ground-truth benchmark...
+                          <Loader2 className="h-4 w-4 animate-spin text-orange-400" /> Computing validation report for &quot;{activeExp.name}&quot;...
                         </div>
                       )}
 
@@ -1817,7 +1835,7 @@ export default function App() {
                           <div className="flex items-center gap-2">
                             <AlertTriangle className="h-4 w-4 text-red-400 shrink-0" />
                             <span>
-                              Could not load benchmark:{" "}
+                              Could not load validation report:{" "}
                               {validationQuery.error instanceof Error
                                 ? validationQuery.error.message
                                 : "Server error"}
@@ -1833,45 +1851,126 @@ export default function App() {
                         </div>
                       )}
 
-                      {validationQuery.data && (
-                        <>
+                      {validationQuery.data && validationQuery.data.total_runs === 0 && (
+                        <div className="rounded-md border border-teal-800/40 bg-[#031d24]/70 p-6 text-center space-y-3">
+                          <ShieldAlert className="h-8 w-8 text-orange-400 mx-auto" />
+                          <div className="text-sm font-semibold text-white">
+                            No Data Uploaded in &quot;{activeExp.name}&quot; Yet
+                          </div>
+                          <p className="text-xs text-[#d8cbbb] max-w-md mx-auto">
+                            Model validation reports are generated exclusively from the microscopy images and MEA recordings uploaded to this study.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => setTab("samples")}
+                            className="inline-flex items-center gap-1.5 rounded-md bg-orange-600 hover:bg-orange-500 px-4 py-2 text-xs font-semibold text-white transition-colors cursor-pointer"
+                          >
+                            <Upload className="h-3.5 w-3.5" />
+                            Go to Samples &amp; Upload
+                          </button>
+                        </div>
+                      )}
+
+                      {validationQuery.data && validationQuery.data.microscopy_runs.length > 0 && (
+                        <div className="space-y-2">
+                          <h4 className="text-xs font-semibold uppercase tracking-wider text-orange-400">
+                            Microscopy Segmentation Validation ({validationQuery.data.microscopy_runs.length})
+                          </h4>
                           <div className="overflow-x-auto">
                             <table className="w-full text-xs text-left">
                               <thead className="bg-[#031d24]/80 text-[#d8cbbb]">
                                 <tr>
-                                  <th className="px-3 py-2">Organoid</th>
-                                  <th className="px-3 py-2">Clone</th>
-                                  <th className="px-3 py-2">Timepoint</th>
-                                  <th className="px-3 py-2">Dice</th>
-                                  <th className="px-3 py-2">IoU</th>
-                                  <th className="px-3 py-2">Precision</th>
-                                  <th className="px-3 py-2">Recall</th>
-                                  <th className="px-3 py-2">Area Error %</th>
+                                  <th className="px-3 py-2">Sample</th>
+                                  <th className="px-3 py-2">Condition</th>
+                                  <th className="px-3 py-2">File</th>
+                                  <th className="px-3 py-2">Model</th>
+                                  <th className="px-3 py-2">Objects</th>
+                                  <th className="px-3 py-2">Solidity</th>
+                                  <th className="px-3 py-2">Circularity</th>
+                                  <th className="px-3 py-2">Focus Blur</th>
+                                  <th className="px-3 py-2">FOV %</th>
+                                  <th className="px-3 py-2">Status</th>
                                 </tr>
                               </thead>
                               <tbody className="divide-y divide-zinc-800/70 font-mono">
-                                {validationQuery.data.samples.map((s, idx) => (
-                                  <tr key={idx}>
-                                    <td className="px-3 py-2 text-white">{s.sample_id}</td>
-                                    <td className="px-3 py-2">{s.clone}</td>
-                                    <td className="px-3 py-2">{s.timepoint}</td>
-                                    <td className="px-3 py-2 text-orange-400">{s.dice_score}</td>
-                                    <td className="px-3 py-2 text-[#fbf7ee]">{s.iou_score}</td>
-                                    <td className="px-3 py-2">{s.precision}</td>
-                                    <td className="px-3 py-2">{s.recall}</td>
-                                    <td className="px-3 py-2">{s.area_error_pct}%</td>
+                                {validationQuery.data.microscopy_runs.map((mr) => (
+                                  <tr key={mr.run_id}>
+                                    <td className="px-3 py-2 text-white">{mr.sample_code}</td>
+                                    <td className="px-3 py-2">{mr.treatment} ({mr.timepoint})</td>
+                                    <td className="px-3 py-2 truncate max-w-[160px]" title={mr.file_name}>{mr.file_name}</td>
+                                    <td className="px-3 py-2 text-[11px]">{mr.model_version}</td>
+                                    <td className="px-3 py-2 text-orange-400">{mr.object_count ?? "N/A"}</td>
+                                    <td className="px-3 py-2">{mr.mean_solidity ?? "N/A"}</td>
+                                    <td className="px-3 py-2">{mr.mean_circularity ?? "N/A"}</td>
+                                    <td className="px-3 py-2">{mr.blur_laplacian_var ?? "N/A"}</td>
+                                    <td className="px-3 py-2">{mr.fov_coverage_pct !== null ? `${mr.fov_coverage_pct}%` : "N/A"}</td>
+                                    <td className="px-3 py-2">
+                                      <span
+                                        className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
+                                          mr.validation_status === "PASS"
+                                            ? "bg-emerald-950/60 text-emerald-200 border border-emerald-700/60"
+                                            : "bg-red-950/60 text-red-200 border border-red-700/60"
+                                        }`}
+                                      >
+                                        {mr.validation_status}
+                                      </span>
+                                    </td>
                                   </tr>
                                 ))}
                               </tbody>
                             </table>
                           </div>
-                          <div className="rounded border border-teal-800/30 bg-[#031d24]/60 p-3 text-xs text-[#ede3ce] space-y-1">
-                            <div className="font-semibold text-white">Documented Model Limitations</div>
-                            {validationQuery.data.limitations.map((lim, i) => (
-                              <p key={i}>- {lim}</p>
-                            ))}
+                        </div>
+                      )}
+
+                      {validationQuery.data && validationQuery.data.mea_runs.length > 0 && (
+                        <div className="space-y-2 pt-2">
+                          <h4 className="text-xs font-semibold uppercase tracking-wider text-teal-300">
+                            MEA Electrophysiology Validation ({validationQuery.data.mea_runs.length})
+                          </h4>
+                          <div className="overflow-x-auto">
+                            <table className="w-full text-xs text-left">
+                              <thead className="bg-[#031d24]/80 text-[#d8cbbb]">
+                                <tr>
+                                  <th className="px-3 py-2">Sample</th>
+                                  <th className="px-3 py-2">Condition</th>
+                                  <th className="px-3 py-2">File</th>
+                                  <th className="px-3 py-2">Valid Channels</th>
+                                  <th className="px-3 py-2">Pass %</th>
+                                  <th className="px-3 py-2">Spikes</th>
+                                  <th className="px-3 py-2">Rate (Hz)</th>
+                                  <th className="px-3 py-2">Synchrony</th>
+                                  <th className="px-3 py-2">Status</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-zinc-800/70 font-mono">
+                                {validationQuery.data.mea_runs.map((er) => (
+                                  <tr key={er.run_id}>
+                                    <td className="px-3 py-2 text-white">{er.sample_code}</td>
+                                    <td className="px-3 py-2">{er.treatment} ({er.timepoint})</td>
+                                    <td className="px-3 py-2 truncate max-w-[160px]" title={er.file_name}>{er.file_name}</td>
+                                    <td className="px-3 py-2">{er.valid_channels}/{er.total_channels}</td>
+                                    <td className="px-3 py-2 text-teal-300">{er.channel_pass_pct !== null ? `${er.channel_pass_pct}%` : "N/A"}</td>
+                                    <td className="px-3 py-2 text-orange-400">{er.total_spikes ?? "N/A"}</td>
+                                    <td className="px-3 py-2">{er.mean_firing_rate_hz ?? "N/A"}</td>
+                                    <td className="px-3 py-2">{er.synchrony_index ?? "N/A"}</td>
+                                    <td className="px-3 py-2">
+                                      <span
+                                        className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
+                                          er.validation_status === "PASS"
+                                            ? "bg-emerald-950/60 text-emerald-200 border border-emerald-700/60"
+                                            : "bg-red-950/60 text-red-200 border border-red-700/60"
+                                        }`}
+                                      >
+                                        {er.validation_status}
+                                      </span>
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
                           </div>
-                        </>
+                        </div>
                       )}
                     </div>
                   </div>
