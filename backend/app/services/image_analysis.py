@@ -251,11 +251,12 @@ def _segment_cells_lightweight(img: np.ndarray) -> np.ndarray:
         nuc_u8 = _normalize_to_uint8(nuclei)
         _, bin_nuc = cv2.threshold(cv2.GaussianBlur(nuc_u8, (3, 3), 0), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
         seed_mask = morphology.remove_small_objects(bin_nuc > 0, max_size=6) & fg
-        seed_score = cv2.GaussianBlur(nuclei, (3, 3), 0.8)
-        min_dist = 5
+        # Smooth with sigma=2.0 and min_distance=7 to prevent noisy double-peaks inside a single nucleus
+        seed_score = cv2.GaussianBlur(nuclei, (0, 0), 2.0)
+        min_dist = 7
     else:
         seed_mask = fg
-        seed_score = cv2.GaussianBlur(cyto, (5, 5), 1.2)
+        seed_score = cv2.GaussianBlur(cyto, (0, 0), 2.0)
         min_dist = 7
 
     coords = feature.peak_local_max(
