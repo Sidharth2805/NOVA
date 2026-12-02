@@ -241,9 +241,52 @@ def _segment_cells_lightweight(img: np.ndarray) -> np.ndarray:
         fg_raw = cyto
 
     g8 = _normalize_to_uint8(fg_raw)
+    h_img, w_img = g8.shape
+    min_dim = min(h_img, w_img)
+    scaled_min_dist = max(7, min_dim // 36)
+
+    # Detect bright-background / colorful RGB images (non-darkfield) so background is not segmented as cells
+    border_px = np.concatenate([g8[0, :], g8[-1, :], g8[:, 0], g8[:, -1]])
+    border_med = float(np.median(border_px))
+
     blur = cv2.GaussianBlur(g8, (3, 3), 0)
     _, binary = cv2.threshold(blur, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     fg = morphology.remove_small_objects(binary > 0, max_size=15)
+
+    if border_med > 100.0 or float(np.mean(fg)) > 0.45:
+        # Bright-background / RGB illustration fallback: segment objects distinct from background color/luminance
+        if img.ndim == 3 and img.shape[2] >= 3 and img.shape[0] > 16:
+            rgb_f = img[:, :, :3].astype(np.float32)
+            b_px = np.concatenate([rgb_f[0, :], rgb_f[-1, :], rgb_f[:, 0], rgb_f[:, -1]], axis=0)
+            bg_col = np.median(b_px, axis=0)
+            diff = np.linalg.norm(rgb_f - bg_col, axis=-1)
+        else:
+            lum = g8.astype(np.float32)
+            diff = np.abs(lum - border_med)
+        diff_u8 = _normalize_to_uint8(diff)
+        diff_blur = cv2.GaussianBlur(diff_u8, (5, 5), 0)
+        _, bin_diff = cv2.threshold(diff_blur, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        min_obj = max(30, (h_img * w_img) // 2500)
+        fg = morphology.remove_small_objects(bin_diff > 0, max_size=min_obj)
+        fg = morphology.remove_small_holes(fg, max_size=min_obj * 2)
+        if not np.any(fg):
+            return np.zeros_like(g8, dtype=np.int32)
+        dist_fg = ndi.distance_transform_edt(fg)
+        obj_min_dist = max(12, min_dim // 18)
+        coords = feature.peak_local_max(
+            cv2.GaussianBlur(dist_fg.astype(np.float32), (0, 0), 2.0),
+            min_distance=obj_min_dist,
+            threshold_rel=0.25,
+            exclude_border=False,
+            labels=fg.astype(np.int32),
+        )
+        if len(coords) == 0:
+            return measure.label(fg).astype(np.int32)
+        markers = np.zeros(g8.shape, dtype=np.int32)
+        for idx, (r, c) in enumerate(coords, start=1):
+            markers[r, c] = idx
+        return segmentation.watershed(-dist_fg, markers, mask=fg).astype(np.int32)
+
     if not np.any(fg):
         return np.zeros_like(g8, dtype=np.int32)
 
@@ -251,13 +294,13 @@ def _segment_cells_lightweight(img: np.ndarray) -> np.ndarray:
         nuc_u8 = _normalize_to_uint8(nuclei)
         _, bin_nuc = cv2.threshold(cv2.GaussianBlur(nuc_u8, (3, 3), 0), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
         seed_mask = morphology.remove_small_objects(bin_nuc > 0, max_size=6) & fg
-        # Smooth with sigma=2.0 and min_distance=7 to prevent noisy double-peaks inside a single nucleus
+        # Smooth with sigma=2.0 and min_distance>=7 to prevent noisy double-peaks inside a single nucleus
         seed_score = cv2.GaussianBlur(nuclei, (0, 0), 2.0)
-        min_dist = 7
+        min_dist = scaled_min_dist
     else:
         seed_mask = fg
         seed_score = cv2.GaussianBlur(cyto, (0, 0), 2.0)
-        min_dist = 7
+        min_dist = scaled_min_dist
 
     coords = feature.peak_local_max(
         seed_score,
