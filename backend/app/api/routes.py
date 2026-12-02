@@ -392,6 +392,7 @@ def export_experiment_csv(experiment_id: int, session: Session = Depends(get_ses
 @router.get("/validation/benchmark")
 def get_model_validation_benchmark() -> dict[str, Any]:
     """Model Validation Centre: evaluate brightfield organoid pipeline against Zenodo 10301912 GT."""
+    import gc
     import numpy as np
     import tifffile
     from app.services.image_analysis import _segment_brightfield_organoid, compute_mask_accuracy
@@ -404,6 +405,8 @@ def get_model_validation_benchmark() -> dict[str, Any]:
         gt = np.load(ds_root / str(rec["mask_path"]).replace("\\", "/"))
         pred = _segment_brightfield_organoid(img)
         acc = compute_mask_accuracy(pred, gt)
+        del img, gt, pred
+        gc.collect()
         results.append(
             {
                 "sample_id": rec["sample_id"],

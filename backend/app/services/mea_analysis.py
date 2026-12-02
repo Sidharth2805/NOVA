@@ -8,7 +8,9 @@ Supports:
 from __future__ import annotations
 
 import csv
+import gc
 import hashlib
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -37,7 +39,7 @@ def _load_mea_csv(file_path: Path) -> tuple[np.ndarray, float, list[str]]:
         rows = list(reader)
     if len(rows) < 10:
         raise ValueError("MEA CSV file has too few samples (< 10).")
-    arr = np.asarray(rows, dtype=np.float64)
+    arr = np.asarray(rows, dtype=np.float32)
     # First column is time if named 'time' or monotonically increasing
     if "time" in header[0].lower():
         if arr.shape[1] < 2:
@@ -54,13 +56,15 @@ def _load_mea_csv(file_path: Path) -> tuple[np.ndarray, float, list[str]]:
     return data, fs_hz, ch_names
 
 
-def _load_mea_h5(file_path: Path, max_samples: int = 300000) -> tuple[np.ndarray, float, list[str]]:
+def _load_mea_h5(file_path: Path, max_samples: int | None = None) -> tuple[np.ndarray, float, list[str]]:
     """Load MultiChannel Systems (MCS) or generic HDF5 MEA recording."""
+    if max_samples is None:
+        max_samples = 150000 if os.environ.get("RENDER", "").lower() == "true" else 300000
     with h5py.File(file_path, "r") as f:
         if "Data/Recording_0/AnalogStream/Stream_0/ChannelData" in f:
             ds = f["Data/Recording_0/AnalogStream/Stream_0/ChannelData"]
-            # MCS stores (n_channels, n_samples)
-            raw = ds[:, :max_samples].astype(np.float64)
+            # MCS stores (n_channels, n_samples); use float32 + in-place scaling for 512 MB RAM safety
+            raw = ds[:, :max_samples].astype(np.float32)
             fs_hz = 10000.0
             scale_uv = 1.0
             info_path = "Data/Recording_0/AnalogStream/Stream_0/InfoChannel"
@@ -74,7 +78,8 @@ def _load_mea_h5(file_path: Path, max_samples: int = 300000) -> tuple[np.ndarray
                     exp = int(info["Exponent"][0])
                     # Convert to microvolts (10^6)
                     scale_uv = cf * (10.0 ** (exp + 6))
-            data = (raw * scale_uv).T  # -> (n_samples, n_channels)
+            raw *= np.float32(scale_uv)
+            data = raw.T  # view, no copy -> (n_samples, n_channels)
             ch_names = [f"ch{i}" for i in range(data.shape[1])]
             return data, fs_hz, ch_names
 
@@ -82,7 +87,7 @@ def _load_mea_h5(file_path: Path, max_samples: int = 300000) -> tuple[np.ndarray
         for k in f.keys():
             obj = f[k]
             if isinstance(obj, h5py.Dataset) and obj.ndim == 2:
-                arr = obj[:max_samples].astype(np.float64)
+                arr = obj[:max_samples].astype(np.float32)
                 if arr.shape[0] < arr.shape[1]:
                     arr = arr.T
                 return arr, 10000.0, [f"ch{i}" for i in range(arr.shape[1])]
@@ -153,6 +158,7 @@ def analyze_mea_recording(
         warnings.append(f"Short recording duration ({duration_s}s < 2.0s); firing rate estimates may be noisy.")
 
     filtered, filter_desc = _bandpass_filter(raw_data, fs_hz)
+    del raw_data
     refractory_samples = max(1, int((refractory_ms / 1000.0) * fs_hz))
 
     noisy_channels: list[str] = []
@@ -259,6 +265,8 @@ def analyze_mea_recording(
     fig.tight_layout()
     fig.savefig(plot_path, facecolor=fig.get_facecolor(), edgecolor="none")
     plt.close(fig)
+    del filtered
+    gc.collect()
 
     return {
         "file_name": path.name,

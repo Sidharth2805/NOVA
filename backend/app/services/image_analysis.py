@@ -523,6 +523,8 @@ def analyze_microscopy_image(
 
     px_area_um2 = (pixel_size_um**2) if pixel_size_um is not None else None
     artifacts = _save_visualizations(img, masks, out_dir, f"{path.stem}_{checksum[:8]}")
+    del img, masks
+    gc.collect()
 
     return {
         "file_name": path.name,
